@@ -2,10 +2,12 @@
   "_comment": "Star Fox (1.0.2) ExeFS. Hashes only; no game data.",
   "short_name": "starfox",
   "display_name": "Star Fox",
-  "port_version": "0.1.0",
+  "port_version": "0.3.0",
   "title_id": "0400E88025B1A000",
   "display_version": "1.0.2",
-  "wraps": ["f_700b6ac800"],
+  "wraps": [
+    "f_700b6ac800"
+  ],
   "exefs_sha256": {
     "main": "37466c29a0ce6261656b98670e6977fd7a6cfffe3ba4b411022313d694802716",
     "main.npdm": "61a153205c0089887ddb2d7deb28bb94591674104d0c1174433dd966ac568332",

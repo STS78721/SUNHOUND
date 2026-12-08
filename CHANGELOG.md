@@ -1,3 +1,14 @@
+## 0.3.0 — 100% Pure-Rust Pipeline & Auto-Updating Launcher
+
+- **100% Pure-Rust SM86 Shader Compiler (`st-sm86-spirv`):** Replaced the legacy C#/.NET shader translator with a native Rust Ampere SM86 → Vulkan 1.3 SPIR-V compiler (`bin/ns2_xlate.exe`), removing all `.NET` dependencies while keeping full visual and performance parity.
+- **Built-In 1-Click GitHub Auto-Updater:** Added in-app update checking, SHA-256 verification, and rollback-safe upgrade installation to `StarFoxLauncher.exe` (preserving saves, `starfox.ini`, dumps, and mods).
+- **Automatic Translator Sync & 1-Click Relink:** Upgrading from `0.1.x` or `0.2.0` automatically syncs `ns2_xlate.exe`/`ns2_xlate.id`, clears stale pipeline caches, removes obsolete legacy `python/` directories, and exposes a 1-click **Update & Relink v0.3.0** button.
+- **F1 Menu Theme Selector in Launcher:** Added direct F1 Menu Theme selection (**Star Fox Tactical Navy**, **Light (White)**, **Dark (Black)**) in `StarFoxLauncher.exe` → **Settings**.
+
+## 0.2.0 — Pure-Rust Toolchain & Native Rust Launcher
+
+- Replaced the embedded Python toolchain and launcher with native Rust `st-recomp.exe` and `StarFoxLauncher.exe` (zero Python runtime) and native MSVC SDL3/ImGui Setup Wizard.
+
 ## 0.1.1
 
 - Fixed `StarFoxLauncher.py` omitting `subsdk3` from `--modules` and `gen_ready` during client setup (all 6 static NSO modules `main`, `subsdk0`, `subsdk1`, `subsdk2`, `subsdk3`, and `sdk` are now lifted and linked).
