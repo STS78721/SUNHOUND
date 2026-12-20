@@ -11,12 +11,11 @@
 #define NVN2_ROOT_WORDS 64
 
 typedef struct {
-    uint8_t images, ubos, ssbos, textures, sep_textures, sep_samplers;
+    uint8_t images, ubos, ssbos, textures;
     uint8_t roots[NVN2_ROOT_TABLES];   // declared words, each table padded to four words in c0
 } Nvn2C0Layout;
 
-// Parts: 0 roots, 1 uniform buffers, 2 storage buffers, 3 texture handles, 4 image handles, 5 end,
-//        6 separate texture handles, 7 separate sampler handles.
+// Parts: 0 roots, 1 uniform buffers, 2 storage buffers, 3 texture handles, 4 image handles, 5 end.
 static inline size_t nvn2_c0_part(const Nvn2C0Layout *l, unsigned part) {
     size_t at = 0x10;
     if (!part) return at;
@@ -27,16 +26,11 @@ static inline size_t nvn2_c0_part(const Nvn2C0Layout *l, unsigned part) {
     at += 16u * l->ssbos;
     if (part == 3) return at;
     at += 8u * l->textures;
-    if (part == 6) return at;
-    at += 8u * l->sep_textures;
-    if (part == 7) return at;
-    at += 8u * l->sep_samplers;
     return part == 4 ? at : at + 8u * l->images;
 }
 
 static inline int nvn2_c0_valid(const Nvn2C0Layout *l, size_t capacity) {
-    if (l->ubos > 16 || l->ssbos > 16 || l->images > 32 || l->textures > 128 ||
-        l->sep_textures > 128 || l->sep_samplers > 128) return 0;
+    if (l->ubos > 16 || l->ssbos > 16 || l->images > 32 || l->textures > 128) return 0;
     for (unsigned i = 0; i < NVN2_ROOT_TABLES; i++) if (l->roots[i] > NVN2_ROOT_WORDS) return 0;
     return nvn2_c0_part(l, 5) <= capacity;
 }

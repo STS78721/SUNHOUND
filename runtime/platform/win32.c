@@ -419,6 +419,12 @@ int plat_file_replace(const char *from, const char *to) {
     return MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 }
 
+int plat_file_replace_nosync(const char *from, const char *to) {
+    wchar_t a[WPATH], b[WPATH];
+    if (!widen(from, a, WPATH) || !widen(to, b, WPATH)) return 0;
+    return MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
 int plat_file_write_atomic(const char *path, const void *data, size_t n) {
     char tmp[WPATH + 48];
     wchar_t a[WPATH], b[WPATH];
@@ -430,6 +436,21 @@ int plat_file_write_atomic(const char *path, const void *data, size_t n) {
     int ok = WriteFile(h, data, (DWORD)n, &put, NULL) && put == n && FlushFileBuffers(h);
     CloseHandle(h);
     if (ok && MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 1;
+    DeleteFileW(a);
+    return 0;
+}
+
+int plat_file_write_cache(const char *path, const void *data, size_t n) {
+    char tmp[WPATH + 48];
+    wchar_t a[WPATH], b[WPATH];
+    int len = snprintf(tmp, sizeof tmp, "%s.%u.%u.tmp", path, (unsigned)GetCurrentProcessId(), (unsigned)GetCurrentThreadId());
+    if (len < 0 || len >= (int)sizeof tmp || !widen(tmp, a, WPATH) || !widen(path, b, WPATH)) return 0;
+    HANDLE h = CreateFileW(a, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD put = 0;
+    int ok = WriteFile(h, data, (DWORD)n, &put, NULL) && put == n;
+    CloseHandle(h);
+    if (ok && MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING)) return 1;
     DeleteFileW(a);
     return 0;
 }
@@ -652,12 +673,15 @@ int plat_mem_read(uint64_t addr, void *out, size_t n) {
 }
 
 int plat_mem_readable(uint64_t addr, uint64_t n) {
-    for (uint64_t a = addr, end = addr + n; a < end || a == addr;) {
+    uint64_t len = n ? n : 1;
+    if (len > UINT64_MAX - addr) return 0;
+    for (uint64_t a = addr, end = addr + len; a < end;) {
         MEMORY_BASIC_INFORMATION mbi;
         if (!VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) return 0;
         if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return 0;
-        a = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
-        if (a >= end) return 1;
+        uint64_t next = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        if (next <= a || next >= end) return next >= end;
+        a = next;
     }
     return 1;
 }
@@ -670,18 +694,15 @@ void plat_aligned_free(void *p) { _aligned_free(p); }
 void plat_exit(int code) {
     fflush(stdout);
     fflush(stderr);
+    // Match POSIX _exit(code) in platform/linux.c: guest, replay, and present threads are still running, so skip
+    // DLL_PROCESS_DETACH destructors (which otherwise trigger 0xc0000005 inside Streamline/driver DLLs on exit).
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
     ExitProcess((UINT)code);
 }
 
 // _putenv_s, not SetEnvironmentVariableA: getenv reads the C runtime's copy of the environment, which only the CRT's
 // own calls update. An empty value removes the variable.
-static uint32_t g_env_gen;
-int plat_setenv(const char *name, const char *value) {
-    int ok = _putenv_s(name, value ? value : "") == 0;
-    __atomic_add_fetch(&g_env_gen, 1u, __ATOMIC_RELEASE);
-    return ok;
-}
-uint32_t plat_env_gen(void) { return __atomic_load_n(&g_env_gen, __ATOMIC_ACQUIRE); }
+int plat_setenv(const char *name, const char *value) { return _putenv_s(name, value ? value : "") == 0; }
 
 uint32_t plat_process_id(void) { return GetCurrentProcessId(); }
 

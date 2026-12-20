@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wctype.h>
 #include <windows.h>
 #include <imm.h>
 
@@ -23,6 +24,7 @@
 #include "nvn_api.h"
 #include "ui/menu.h"
 #include "vk.h"
+#include "vk_dlss.h"
 #include "platform/platform.h"
 #include <vulkan/vulkan_win32.h>
 
@@ -54,8 +56,84 @@ int gfx_window_vk_presentable(VkInstance inst, VkPhysicalDevice pd, uint32_t fam
 #define WM_APP_FULLSCREEN (WM_APP + 2)   // the fullscreen setting, held back until the window is first activated
 
 static WINDOWPLACEMENT g_saved_place = {sizeof g_saved_place};   // the window behind fullscreen (window thread)
+static int g_cur_fs_mode;                                        // 0 = windowed, 1 = fullscreen, 2 = borderless (DWM-safe)
+static int g_last_fs_mode = 1;                                   // last non-windowed mode (F11 restore target)
+static int g_cur_layered;                                        // 1 when WS_EX_LAYERED + LWA_ALPHA=255 is active
 
 static int is_fullscreen(HWND h) { return !(GetWindowLongW(h, GWL_STYLE) & WS_OVERLAPPEDWINDOW); }
+
+// Case-insensitive wide substring helper for virtual/indirect display driver detection.
+static int wstr_contains_ci(const wchar_t *hay, const wchar_t *needle) {
+    if (!hay || !needle || !*needle) return 0;
+    size_t nlen = wcslen(needle);
+    for (const wchar_t *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] && towlower(p[i]) == towlower(needle[i])) i++;
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
+// Detects Indirect/Virtual Display Drivers (ParsecVDA, IddCx, VDD, Spacedesk, etc.) where Win11 DWM
+// DirectFlip / hardware MPO promotion on a non-layered WS_POPUP fullscreen window can trigger
+// dwmcore.dll 0x889800d3 focus crash loops on hybrid multi-GPU systems.
+static int monitor_is_virtual_idd(HMONITOR mon, wchar_t *desc_out, size_t desc_cap) {
+    static const wchar_t *const kNeedles[] = {
+        L"parsec", L"iddcx", L"virtual display", L"indirect display", L"vdd",
+        L"sudomaker", L"iddsample", L"spacedesk", L"virtualdesktop", L"usbmmidd", L"mttvdd"
+    };
+    MONITORINFOEXW mi = {.cbSize = sizeof mi};
+    if (!mon || !GetMonitorInfoW(mon, (MONITORINFO *)&mi)) return 0;
+    DISPLAY_DEVICEW dd = {.cb = sizeof dd};
+    if (EnumDisplayDevicesW(mi.szDevice, 0, &dd, 0)) {
+        for (size_t i = 0; i < sizeof kNeedles / sizeof *kNeedles; i++) {
+            if (wstr_contains_ci(dd.DeviceString, kNeedles[i]) || wstr_contains_ci(dd.DeviceID, kNeedles[i])) {
+                if (desc_out && desc_cap) swprintf(desc_out, desc_cap, L"%ls", dd.DeviceString);
+                return 1;
+            }
+        }
+    }
+    DISPLAY_DEVICEW ad = {.cb = sizeof ad};
+    for (DWORD i = 0; EnumDisplayDevicesW(NULL, i, &ad, 0); i++) {
+        if (wcscmp(ad.DeviceName, mi.szDevice) != 0) continue;
+        for (size_t k = 0; k < sizeof kNeedles / sizeof *kNeedles; k++) {
+            if (wstr_contains_ci(ad.DeviceString, kNeedles[k]) || wstr_contains_ci(ad.DeviceID, kNeedles[k])) {
+                if (desc_out && desc_cap) swprintf(desc_out, desc_cap, L"%ls", ad.DeviceString);
+                return 1;
+            }
+        }
+        break;
+    }
+    return 0;
+}
+
+static int want_dwm_safe(int mode, HMONITOR mon, int *virtual_hit, wchar_t *vdesc, size_t vcap) {
+    if (virtual_hit) *virtual_hit = 0;
+    if (mode == 2) return 1;
+    if (mode != 1) return 0;
+    const char *e = cfg_value("NS2_DWM_SAFE_FULLSCREEN");
+    if (e && (!strcmp(e, "1") || !strcmp(e, "true") || !strcmp(e, "on"))) return 1;
+    if (e && (!strcmp(e, "0") || !strcmp(e, "false") || !strcmp(e, "off"))) return 0;
+    if (monitor_is_virtual_idd(mon, vdesc, vcap)) {
+        if (virtual_hit) *virtual_hit = 1;
+        return 1;
+    }
+    return 0;
+}
+
+// Applies/clears WS_EX_LAYERED + opaque LWA_ALPHA=255. Disqualifies Win11 DirectFlip/MPO promotion
+// while keeping GetClientRect and the Vulkan swapchain pixel-exact.
+static void set_dwm_layered(HWND h, int on) {
+    LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    if (on) {
+        if (!(ex & WS_EX_LAYERED)) SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
+        g_cur_layered = 1;
+    } else {
+        if (ex & WS_EX_LAYERED) SetWindowLongPtrW(h, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+        g_cur_layered = 0;
+    }
+}
 
 #define cfg_fullscreen gfx_cfg_fullscreen
 #define cfg_window_size gfx_cfg_window_size
@@ -82,43 +160,70 @@ static void keep_awake(int on) {
     SetThreadExecutionState(on ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : ES_CONTINUOUS);
 }
 
-// F11: borderless window over the whole monitor, and back to the saved window. The swapchain follows through WM_SIZE.
-// Not Alt+Enter: Enter is the Plus button (input_win.c). A background window (test runs) keeps its place behind the
-// user's windows and takes no focus.
-static void toggle_fullscreen(HWND h) {
+// Applies display mode 0 = Windowed, 1 = Fullscreen, 2 = Borderless (DWM-Safe).
+// Ordering invariant: when DWM-safe is needed, apply WS_EX_LAYERED + LWA_ALPHA=255 BEFORE switching
+// to WS_POPUP at rcMonitor so dwmcore.dll never observes a transient DirectFlip-promotable frame.
+static void set_window_mode(HWND h, int mode) {
+    if (mode < 0 || mode > 2) mode = 0;
     LONG style = GetWindowLongW(h, GWL_STYLE);
-    if (style & WS_OVERLAPPEDWINDOW) {
+    int was_fs = !(style & WS_OVERLAPPEDWINDOW);
+    if (mode > 0) {
+        HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY);
         MONITORINFO mi = {sizeof mi};
-        if (!GetWindowPlacement(h, &g_saved_place) || !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY), &mi))
-            return;
-        SetWindowLongW(h, GWL_STYLE, (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
-        SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
-                     mi.rcMonitor.bottom - mi.rcMonitor.top,
+        if (!GetMonitorInfoW(mon, &mi)) return;
+        if (!was_fs && !GetWindowPlacement(h, &g_saved_place)) return;
+        int vhit = 0;
+        wchar_t vdesc[128] = L"";
+        int dwm_safe = want_dwm_safe(mode, mon, &vhit, vdesc, sizeof vdesc / sizeof vdesc[0]);
+        if (vhit) rt_log("gfx: virtual/indirect display detected (%ls) -> engaging DWM-safe fullscreen", vdesc);
+        set_dwm_layered(h, dwm_safe);
+        if (!was_fs) SetWindowLongW(h, GWL_STYLE, (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
+        int mw = mi.rcMonitor.right - mi.rcMonitor.left;
+        int mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+        SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mw, mh,
                      SWP_NOOWNERZORDER | SWP_FRAMECHANGED | (g_background ? SWP_NOZORDER | SWP_NOACTIVATE : 0));
+        g_cur_fs_mode = mode;
+        g_last_fs_mode = mode;
+        rt_log("gfx: display mode -> %s%s (%dx%d)",
+               mode == 2 ? "borderless" : "fullscreen",
+               dwm_safe ? " (DWM-safe)" : "", mw, mh);
     } else {
-        SetWindowLongW(h, GWL_STYLE, (style & ~WS_POPUP) | WND_STYLE);
-        if (g_background) g_saved_place.showCmd = SW_SHOWNOACTIVATE;
-        SetWindowPlacement(h, &g_saved_place);
-        SetWindowPos(h, NULL, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED |
-                         (g_background ? SWP_NOACTIVATE : 0));
+        set_dwm_layered(h, 0);
+        if (was_fs) {
+            SetWindowLongW(h, GWL_STYLE, (style & ~WS_POPUP) | WND_STYLE);
+            if (g_background) g_saved_place.showCmd = SW_SHOWNOACTIVATE;
+            SetWindowPlacement(h, &g_saved_place);
+            SetWindowPos(h, NULL, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED |
+                             (g_background ? SWP_NOACTIVATE : 0));
+        }
+        g_cur_fs_mode = 0;
     }
 }
 
-// The window size and fullscreen state last taken from the settings (window thread). apply_settings acts on a change of
-// either value only, so a window resized by hand keeps its size when another setting changes.
+// F11: toggle between windowed (0) and the last fullscreen mode (1 or 2).
+static void toggle_fullscreen(HWND h) {
+    set_window_mode(h, is_fullscreen(h) ? 0 : (g_last_fs_mode ? g_last_fs_mode : 1));
+}
+
+// The window size, fullscreen mode, and DWM-safe preference last taken from the settings (window thread).
 static char g_applied_size[32];
+static char g_applied_dwm[16];
 static int g_applied_fs;
 
 static void note_applied(void) {
     snprintf(g_applied_size, sizeof g_applied_size, "%s", cfg_value("TOTK_WINDOW_SIZE"));
+    snprintf(g_applied_dwm, sizeof g_applied_dwm, "%s", cfg_value("NS2_DWM_SAFE_FULLSCREEN"));
     g_applied_fs = cfg_fullscreen();
 }
 
 // Window thread: the window takes the size and fullscreen state of the settings when they changed. In fullscreen the
 // size goes into the placement restored when fullscreen ends.
 static void apply_settings(HWND h) {
-    int size_changed = strcmp(cfg_value("TOTK_WINDOW_SIZE"), g_applied_size) != 0, fs = cfg_fullscreen(), fs_changed = fs != g_applied_fs;
+    int size_changed = strcmp(cfg_value("TOTK_WINDOW_SIZE"), g_applied_size) != 0;
+    int dwm_changed = strcmp(cfg_value("NS2_DWM_SAFE_FULLSCREEN"), g_applied_dwm) != 0;
+    int fs = cfg_fullscreen();
+    int fs_changed = fs != g_applied_fs;
     note_applied();
     if (size_changed) {
         int cw, ch, ow, oh;
@@ -136,9 +241,9 @@ static void apply_settings(HWND h) {
             }
         }
     }
-    if (fs_changed && fs != is_fullscreen(h)) {
+    if (fs_changed || (dwm_changed && is_fullscreen(h))) {
         input_cursor_suspend(1);
-        toggle_fullscreen(h);
+        set_window_mode(h, fs);
         input_cursor_suspend(0);
     }
 }
@@ -195,7 +300,10 @@ static void refresh_rate_update(HWND h, int force) {
 
 int gfx_window_monitor_size(int *w, int *h) {
     MONITORINFO mi = {sizeof mi};
-    if (!g_hwnd || !GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) return 0;
+    // before the window exists: the primary monitor, where fullscreen starts
+    HMONITOR mon = g_hwnd ? MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY)
+                          : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (!GetMonitorInfoW(mon, &mi)) return 0;
     *w = mi.rcMonitor.right - mi.rcMonitor.left;
     *h = mi.rcMonitor.bottom - mi.rcMonitor.top;
     return 1;
@@ -211,7 +319,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             input_cursor_suspend(1);
             toggle_fullscreen(h);
             input_cursor_suspend(0);
-            cfg_set("TOTK_FULLSCREEN", is_fullscreen(h) ? "1" : "0");   // the menu shows it; the next start keeps it
+            char mbuf[4];
+            snprintf(mbuf, sizeof mbuf, "%d", g_cur_fs_mode);
+            cfg_set("TOTK_FULLSCREEN", mbuf);   // the menu shows it; the next start keeps it
             cfg_save();
             note_applied();   // what cfg_get reads now (the environment may still override it)
         }
@@ -219,13 +329,15 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_SETTINGS:
         apply_settings(h);
         return 0;
-    case WM_APP_FULLSCREEN:
-        if (cfg_fullscreen() && !is_fullscreen(h)) {
+    case WM_APP_FULLSCREEN: {
+        int want = cfg_fullscreen();
+        if (want && (!is_fullscreen(h) || g_cur_fs_mode != want)) {
             input_cursor_suspend(1);
-            toggle_fullscreen(h);
+            set_window_mode(h, want);
             input_cursor_suspend(0);
         }
         return 0;
+    }
     case WM_SIZE:
         keep_awake(w != SIZE_MINIMIZED);
         if (w != SIZE_MINIMIZED) gfx_window_mark_dirty();
@@ -236,6 +348,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_DISPLAYCHANGE:
         refresh_rate_update(h, 1);
+        if (is_fullscreen(h)) set_window_mode(h, g_cur_fs_mode ? g_cur_fs_mode : 1);
         break;
     case WM_GETDPISCALEDSIZE:   // a framed window keeps its client size in pixels on a monitor at another scale
         if (!is_fullscreen(h) && !IsZoomed(h)) {
@@ -254,10 +367,14 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         plat_xchg32(&g_dpi, LOWORD(w));
         rt_log("gfx: window DPI %u (%u%%)", LOWORD(w), LOWORD(w) * 100u / USER_DEFAULT_SCREEN_DPI);
         if (is_fullscreen(h)) {   // keep covering the monitor the suggested rect lies on
+            HMONITOR mon = MonitorFromRect(s, MONITOR_DEFAULTTONEAREST);
             MONITORINFO mi = {sizeof mi};
-            if (GetMonitorInfoW(MonitorFromRect(s, MONITOR_DEFAULTTONEAREST), &mi))
+            if (GetMonitorInfoW(mon, &mi)) {
+                int dwm_safe = want_dwm_safe(g_cur_fs_mode ? g_cur_fs_mode : 1, mon, NULL, NULL, 0);
+                if (dwm_safe != g_cur_layered) set_dwm_layered(h, dwm_safe);
                 SetWindowPos(h, NULL, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
                              mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
         } else {
             SetWindowPos(h, NULL, s->left, s->top, s->right - s->left, s->bottom - s->top, SWP_NOZORDER | SWP_NOACTIVATE);
         }
@@ -317,20 +434,64 @@ static void window_main(void *arg) {
     // first WM_ACTIVATEAPP, so loading goes on, and keyboard input waits for the foreground (input_win.c). Its taskbar
     // button flashes until it is brought up, and TOTK_FULLSCREEN waits for that first activation.
     // TOTK_BACKGROUND_WINDOW=1 (test runs): no flashing, never fullscreen at start, and F11 keeps the window's place.
-    int background = g_background = cfg_get("TOTK_BACKGROUND_WINDOW") && atoi(cfg_get("TOTK_BACKGROUND_WINDOW"));
+    // TOTK_HEADLESS=1 (automated runs): keep the window completely hidden with zero focus/taskbar flash.
+    int headless = cfg_get("TOTK_HEADLESS") && atoi(cfg_get("TOTK_HEADLESS"));
+    int background = g_background = headless || (cfg_get("TOTK_BACKGROUND_WINDOW") && atoi(cfg_get("TOTK_BACKGROUND_WINDOW")));
     wchar_t title_w[128];
     const char *dn = game_profile()->display_name;
-    const char *base_title = (dn && *dn) ? dn : "Universal NS2 Title";
-    if (rt_port_version[0])
-        swprintf(title_w, sizeof title_w / sizeof title_w[0], L"%hs v%hs", base_title, rt_port_version);
-    else
-        swprintf(title_w, sizeof title_w / sizeof title_w[0], L"%hs", base_title);
-    g_hwnd = CreateWindowExW(0, wc.lpszClassName, title_w, WND_STYLE, CW_USEDEFAULT, CW_USEDEFAULT, ow, oh, NULL,
+    swprintf(title_w, sizeof title_w / sizeof title_w[0], L"%hs", (dn && *dn) ? dn : "Universal NS2 Title");
+    int start_fs_mode = background ? 0 : cfg_fullscreen();
+    int start_fs = start_fs_mode != 0;
+    int start_dwm_safe = 0;
+    int start_virtual_hit = 0;
+    wchar_t start_vdesc[128] = L"";
+    int wx = headless ? -32000 : CW_USEDEFAULT, wy = headless ? -32000 : CW_USEDEFAULT, ww = ow, wh = oh;
+    DWORD wstyle = WND_STYLE;
+    DWORD wex = headless ? (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED) : 0;
+    if (start_fs) {
+        HMONITOR mon = MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        MONITORINFO mi = {sizeof mi};
+        if (GetMonitorInfoW(mon, &mi)) {
+            start_dwm_safe = want_dwm_safe(start_fs_mode, mon, &start_virtual_hit, start_vdesc,
+                                           sizeof start_vdesc / sizeof start_vdesc[0]);
+            if (start_dwm_safe) wex |= WS_EX_LAYERED;
+            wstyle = WS_POPUP;
+            wx = mi.rcMonitor.left;
+            wy = mi.rcMonitor.top;
+            ww = mi.rcMonitor.right - mi.rcMonitor.left;
+            wh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+            // Seed windowed restore placement cleanly for F11 toggle back to windowed.
+            int work_w = mi.rcWork.right - mi.rcWork.left;
+            int work_h = mi.rcWork.bottom - mi.rcWork.top;
+            int rx = mi.rcWork.left + (work_w > ow ? (work_w - ow) / 2 : 0);
+            int ry = mi.rcWork.top + (work_h > oh ? (work_h - oh) / 2 : 0);
+            g_saved_place.length = sizeof g_saved_place;
+            g_saved_place.flags = 0;
+            g_saved_place.showCmd = SW_SHOWNORMAL;
+            g_saved_place.rcNormalPosition = (RECT){rx, ry, rx + ow, ry + oh};
+        } else {
+            start_fs = 0;
+            start_fs_mode = 0;
+        }
+    }
+    g_hwnd = CreateWindowExW(wex, wc.lpszClassName, title_w, wstyle, wx, wy, ww, wh, NULL,
                              NULL, inst, NULL);
     if (!g_hwnd) {
         rt_log("gfx: CreateWindowEx failed (%lu)", GetLastError());
         g_wnd_failed = 1;
     } else {
+        if (start_dwm_safe) {
+            SetLayeredWindowAttributes(g_hwnd, 0, 255, LWA_ALPHA);
+            g_cur_layered = 1;
+        }
+        g_cur_fs_mode = start_fs_mode;
+        if (start_fs_mode) g_last_fs_mode = start_fs_mode;
+        if (start_virtual_hit)
+            rt_log("gfx: virtual/indirect display detected (%ls) -> engaging DWM-safe fullscreen", start_vdesc);
+        if (start_fs)
+            rt_log("gfx: display mode -> %s%s (%dx%d)",
+                   start_fs_mode == 2 ? "borderless" : "fullscreen",
+                   start_dwm_safe ? " (DWM-safe)" : "", ww, wh);
         // An IME switched on over the game attaches to this window and then shows its candidate window and eats the keys
         // it composes, although there is nothing here to type into (a Chinese IME takes Shift, the B button by default).
         // Detaching the game's window leaves the software keyboard alone: its edit box sits in a window of its own
@@ -338,10 +499,19 @@ static void window_main(void *arg) {
         ImmAssociateContext(g_hwnd, NULL);
         // The frame was measured at the system DPI; the window may have opened on a monitor at another scale.
         plat_xchg32(&g_dpi, (int32_t)GetDpiForWindow(g_hwnd));
-        outer_size(g_hwnd, cw, ch, &ow, &oh);
-        SetWindowPos(g_hwnd, HWND_BOTTOM, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (headless) {
+            outer_size(g_hwnd, cw, ch, &ow, &oh);
+            SetLayeredWindowAttributes(g_hwnd, 0, 0, LWA_ALPHA);
+            SetWindowPos(g_hwnd, HWND_BOTTOM, -32000, -32000, ow, oh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            rt_log("gfx: headless invisible offscreen window ready (%dx%d at -32000,-32000, alpha=0)", cw, ch);
+        } else if (!start_fs) {
+            outer_size(g_hwnd, cw, ch, &ow, &oh);
+            SetWindowPos(g_hwnd, HWND_BOTTOM, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            SetWindowPos(g_hwnd, HWND_TOP, wx, wy, ww, wh, SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        }
         if (!background) {
-            g_fs_pending = cfg_fullscreen();
+            g_fs_pending = !start_fs && cfg_fullscreen();
             raise_window(g_hwnd);   // a frontend's player may have no way to reach a window left behind
             FLASHWINFO fw = {.cbSize = sizeof fw, .hwnd = g_hwnd, .dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG};
             FlashWindowEx(&fw);
@@ -378,8 +548,10 @@ VkSurfaceKHR wsys_surface(VkInstance inst) {
     VkWin32SurfaceCreateInfoKHR si = {.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
                                       .hinstance = GetModuleHandleW(NULL), .hwnd = g_hwnd};
     VkSurfaceKHR surface = VK_NULL_HANDLE;
-    VkResult r = vkCreateWin32SurfaceKHR(inst, &si, NULL, &surface);
+    PFN_vkCreateWin32SurfaceKHR sl_create = (PFN_vkCreateWin32SurfaceKHR)vk_dlss_instance_proc(inst, "vkCreateWin32SurfaceKHR");
+    VkResult r = (sl_create ? sl_create : vkCreateWin32SurfaceKHR)(inst, &si, NULL, &surface);
     if (r != VK_SUCCESS) rt_log("gfx: vkCreateWin32SurfaceKHR failed (%d)", (int)r);
+    else if (sl_create) rt_log("gfx: Win32 surface created through NVIDIA Streamline (DLSS-G)");
     return r == VK_SUCCESS ? surface : VK_NULL_HANDLE;
 }
 
@@ -388,6 +560,8 @@ void wsys_client_size(int *w, int *h) {
     GetClientRect(g_hwnd, &rc);
     *w = rc.right, *h = rc.bottom;
 }
+
+void *wsys_native_hwnd(void) { return (void *)g_hwnd; }
 
 int wsys_minimized(void) { return IsIconic(g_hwnd) != 0; }
 

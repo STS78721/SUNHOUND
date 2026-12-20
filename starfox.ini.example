@@ -15,7 +15,7 @@ upscaler = fsr
 sharpness = 80
 smaa = 0
 fg_mode = off
-vk_present = mailbox
+vk_present = fifo
 perf_overlay = off
 color_preset = default
 

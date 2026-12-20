@@ -1,0 +1,102 @@
+#version 450
+// SteelTemple Universal Hybrid Tier-1 Engine-MV + 2D HUD Protection Gate (fsr_fg_hud_gate.comp).
+// Runs at render resolution (e.g. 1920x1080 -> ~0.04 ms) before AMD FSR-FG PrepareV2 when feeding
+// deterministic Tier 1 engine Depth + Motion Vectors without an engine-provided HUDLessColor split.
+//
+// For every pixel, compares the presented color's temporal consistency along the deterministic 3D
+// engine motion vector (err_3d) against static screen-space consistency (err_static):
+//   - 3D world pixels move accurately with engine MVs -> err_3d is tiny -> keep exact engine MV & depth.
+//   - Composited 2D HUD / UI pixels sit stationary over fast-moving 3D track MVs -> err_static is tiny
+//     while err_3d is large -> zero MV and promote depth to foreground near-plane so FSR-FG's depth
+//     dilation never bleeds moving background track vectors across HUD text, bars, or minimaps.
+//   - 5x5 neighborhood dilation protects anti-aliased HUD edges and animated counters (TIME/MPH/BOOST)
+//     whenever their engine-MV error is also high.
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uPrevColor;
+layout(set = 0, binding = 1) uniform sampler2D uCurColor;
+layout(set = 0, binding = 2) uniform sampler2D uEngMv;
+layout(set = 0, binding = 3) uniform sampler2D uEngDepth;
+layout(set = 0, binding = 4, rg16f) writeonly uniform image2D uOutMv;
+layout(set = 0, binding = 5, r32f) writeonly uniform image2D uOutDepth;
+
+layout(push_constant) uniform PC {
+    uint width;
+    uint height;
+    float mv_scale_x;
+    float mv_scale_y;
+    uint inv_z;
+    uint reset;
+} pc;
+
+shared uint s_hud[16][16];
+
+void main() {
+    uvec2 pos = gl_GlobalInvocationID.xy;
+    uvec2 lid = gl_LocalInvocationID.xy;
+    bool in_bounds = (pos.x < pc.width && pos.y < pc.height);
+
+    vec2 mv_raw = vec2(0.0);
+    float d_raw = (pc.inv_z != 0u) ? 0.0 : 1.0;
+    float err_3d = 0.0;
+    uint is_hud = 0u;
+
+    if (in_bounds) {
+        ivec2 ip = ivec2(pos);
+        mv_raw = texelFetch(uEngMv, ip, 0).xy;
+        d_raw = texelFetch(uEngDepth, ip, 0).r;
+
+        if (pc.reset == 0u) {
+            vec2 inv_sz = 1.0 / vec2(float(pc.width), float(pc.height));
+            vec2 uv = (vec2(pos) + 0.5) * inv_sz;
+            vec2 mv_px = mv_raw * vec2(pc.mv_scale_x, pc.mv_scale_y);
+            float mv_len = length(mv_px);
+
+            vec3 cCur = texture(uCurColor, uv).rgb;
+            vec3 cPrev0 = texture(uPrevColor, uv).rgb;
+            vec2 wuv = clamp(uv + mv_px * inv_sz, vec2(0.0), vec2(1.0));
+            vec3 cPrevW = texture(uPrevColor, wuv).rgb;
+
+            float err_static = length(cCur - cPrev0);
+            err_3d = length(cCur - cPrevW);
+
+            // Pixel is stationary on screen while the 3D engine MV underneath points to a very different color.
+            if (mv_len > 0.75 &&
+                ((err_static < 0.028 && err_3d > err_static * 2.0 + 0.03) ||
+                 (err_static < 0.065 && mv_len > 1.5 && err_3d > 0.14))) {
+                is_hud = 1u;
+            }
+        }
+    }
+
+    s_hud[lid.y][lid.x] = is_hud;
+    barrier();
+
+    if (!in_bounds) return;
+
+    uint final_hud = is_hud;
+    if (final_hud == 0u && pc.reset == 0u && err_3d > 0.08) {
+        // Dilate into anti-aliased HUD halos and animated counter digits surrounded by static HUD pixels.
+        uint hits = 0u;
+        int ly = int(lid.y);
+        int lx = int(lid.x);
+        for (int dy = -2; dy <= 2; dy++) {
+            int ny = clamp(ly + dy, 0, 15);
+            for (int dx = -2; dx <= 2; dx++) {
+                int nx = clamp(lx + dx, 0, 15);
+                hits += s_hud[ny][nx];
+            }
+        }
+        if (hits >= 3u) final_hud = 1u;
+    }
+
+    if (final_hud != 0u) {
+        // Zero motion vector + foreground near-plane depth prevents background 3D dilation bleed across HUD.
+        float near_z = (pc.inv_z != 0u) ? 1.0 : 0.0;
+        imageStore(uOutMv, ivec2(pos), vec4(0.0, 0.0, 0.0, 0.0));
+        imageStore(uOutDepth, ivec2(pos), vec4(near_z, 0.0, 0.0, 0.0));
+    } else {
+        imageStore(uOutMv, ivec2(pos), vec4(mv_raw.x, mv_raw.y, 0.0, 0.0));
+        imageStore(uOutDepth, ivec2(pos), vec4(d_raw, 0.0, 0.0, 0.0));
+    }
+}

@@ -80,6 +80,7 @@ void gfx_shader_counts(uint64_t *keys, uint64_t *translated);   // distinct keys
 void gfx_shader_set_host(int float64, uint32_t sbuf_align, const uint32_t subgroup[3], uint32_t gather_bits);
 // Both host setters precede shader requests. GS has no subgroup default; repeated identical setup is harmless.
 void gfx_shader_set_geometry_host(uint32_t subgroup);
+void gfx_shader_print_host(void);                           // prints resolved xlate_id & host options JSON line to stdout
 const uint8_t *gfx_shader_key(const GfxShader *s);          // the 32-byte cache key (stable while the translator is)
 const uint8_t *gfx_shader_input_id(const GfxShader *s);     // the 32-byte input id (stable across translators)
 // By input id from memory or disk; xlate 1 also translates it from its stored inputs. NULL if absent.
@@ -105,6 +106,9 @@ const GfxShader *gfx_shader_load_private(const uint8_t iid[32], int *owned);
 void gfx_shader_release_private(const GfxShader *s);
 const uint32_t *gfx_shader_spirv(const GfxShader *s, uint64_t *words);
 uint64_t gfx_shader_failures(void);                         // failed translations; feeds GfxStats.shader_failures
+// Clean-exit delta pack: logs pack/loose/translated hit summary and folds any loose shader-cache files into
+// <cache>/shader-cache-user.pack (leaving the large read-only shader-cache.pack untouched) before deleting them.
+void gfx_shader_fold_user_pack(void);
 // Reflection: parsed once per shader from the translator's .res.json and the SPIR-V before it enters the cache.
 enum { GFX_RES_UBO, GFX_RES_SSBO, GFX_RES_TEX, GFX_RES_IMG, GFX_RES_KINDS };
 // Version 1 requires guarded SSBOs to expose zero array elements when their address cannot be bound.
@@ -168,6 +172,8 @@ typedef struct {
 } GfxBackend;
 extern const GfxBackend gfx_null_backend, gfx_vulkan_backend;
 const GfxBackend *gfx_backend(void);                       // TOTK_GPU=null|vulkan (default vulkan)
+void gfx_frame_start(void);                                // Reflex / Anti-Lag 2 frame-start pacing + SIM_START
+void gfx_frame_end_sim(void);                              // Reflex SIM_END + SUBMIT_START before present
 
 // ---- NVN front end (nvn_procs.c)
 void nvn_procs_register(void);                             // hostfn_register every proc; before hostfn_seal (ov_gfx.c)

@@ -9,15 +9,51 @@ layout(push_constant) uniform P {
     ivec2 offset;   // the crop rectangle's corner in src
     ivec2 size;     // its size, the size of dst
     vec4 adj;       // brightness (added), contrast, saturation, gamma (exponent)
+    float paper;    // 0: SDR; else src holds ST 2084 / Rec. 2020 values and this is their diffuse white, cd/m2
+    float peak;     // the display's peak, cd/m2
 } pc;
+
+// HDR values are adjusted relative to paper white on a 2.2 power curve, so a setting does to the picture up to white
+// what it does in SDR, and highlights stay above 1.
+vec3 from_pq(vec3 v) {
+    vec3 p = pow(v, vec3(1.0 / 78.84375));
+    vec3 nits = 10000.0 * pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), vec3(1.0 / 0.1593017578125));
+    return pow(nits / pc.paper, vec3(1.0 / 2.2));
+}
+vec3 pq(vec3 nits) {
+    vec3 y = pow(nits / 10000.0, vec3(0.1593017578125));
+    return pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), vec3(78.84375));
+}
+vec3 to_pq(vec3 v) { return pq(min(pow(v, vec3(2.2)) * pc.paper, vec3(pc.peak))); }
+
+// The engine's tone mapper never writes more than the peak. The game draws a few things over the tone mapped picture in
+// SDR encoding, though (the monocle's string in the opening), where full white reads as 10000 cd/m2: values well above
+// the peak are such colours and go to paper white. What is only a little above it (sharpening) ends at the peak.
+vec3 in_range(vec3 v) {
+    float top = pq(vec3(pc.peak)).x;
+    float sdr = smoothstep(top + 0.03, top + 0.06, max(v.r, max(v.g, v.b)));
+    if (sdr == 0.0) return min(v, vec3(top));
+    vec3 l = mix(v / 12.92, pow((v + 0.055) / 1.055, vec3(2.4)), greaterThan(v, vec3(0.04045)));
+    const mat3 to2020 = mat3(0.627404, 0.069097, 0.016391, 0.329283, 0.919540, 0.088013, 0.043313, 0.011362, 0.895595);
+    return mix(min(v, vec3(top)), pq(to2020 * l * pc.paper), sdr);
+}
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p, pc.size))) return;
     vec3 c = texelFetch(src, p + pc.offset, 0).rgb;
+    bool hdr = pc.paper > 0.0;
+    if (hdr) {
+        c = in_range(c);
+        if (pc.adj == vec4(0.0, 1.0, 1.0, 1.0)) {
+            imageStore(dst, p, vec4(c, 1.0));
+            return;
+        }
+        c = from_pq(c);
+    }
     c += pc.adj.x;
     c = (c - 0.5) * pc.adj.y + 0.5;
-    c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, pc.adj.z);
+    c = mix(vec3(dot(c, hdr ? vec3(0.2627, 0.6780, 0.0593) : vec3(0.2126, 0.7152, 0.0722))), c, pc.adj.z);
     c = pow(max(c, vec3(0.0)), vec3(pc.adj.w));
-    imageStore(dst, p, vec4(clamp(c, 0.0, 1.0), 1.0));
+    imageStore(dst, p, vec4(hdr ? to_pq(c) : clamp(c, 0.0, 1.0), 1.0));
 }

@@ -36,8 +36,14 @@
 
 #include "cfg.h"
 #include "game_profile.h"
+#include "gfx_wsys.h"
 #include "host.h"
+#include "hud_plan.h"
 #include "platform/platform.h"
+#include "ui/menu.h"
+#include "vk_dlss.h"
+#include "vk_fsr4.h"
+#include "vk_xess.h"
 
 #define BASE_W 1920
 #define BASE_H 1080
@@ -139,11 +145,34 @@ uint64_t res_heap_extra_kib(void) {
     return (uint64_t)ceil(DTA_KIB * (1.0 + grow) / 1024.0) * 1024 - DTA_KIB;
 }
 
+static int parse_mtf_lines_cfg(void);
+static void ue5_frame_size(uint32_t lines, uint32_t *w, uint32_t *h);
+static int ue5_aspect_window(void);
+static void ue5_window_shape(int *w, int *h);
+
+// Unreal Engine 5 takes its render targets from the application pool. The console's 9 GiB, and 16 GiB too, run out at
+// 7680x4320 when a level loads (the engine aborts on a 255 MiB allocation; Yoshi's first level was seen to use 18.7
+// GiB), so frames of more pixels than 3840x2160 (7680x2160 on a 32:9 monitor is one) get a pool of 22 GiB, and 26 GiB
+// on a GPU with 32 GB or more (such a GPU reports a little under 32 GiB). Only what the game allocates is committed on
+// the host.
+#define UE5_HIRES_EXTRA (13ull << 30)
+#define UE5_HIRES_EXTRA_32GB (17ull << 30)
 uint64_t res_heap_extra_bytes(void) {
     uint64_t extra = ((res_heap_extra_kib() << 10) + 0x1fffff) & ~0x1fffffull;
-    int lines = res_mtf_lines();
-    if (lines >= 2160 && extra < (3ull << 30)) extra = 3ull << 30;
-    else if (lines >= 1440 && extra < (1ull << 30)) extra = 1ull << 30;
+    uint32_t w = 0, h = 0;
+    int lines = game_profile_has(GAME_QUIRK_UE5_CVAR_RES) ? parse_mtf_lines_cfg() : 0;
+    if (lines <= 0 && game_profile_has(GAME_QUIRK_UE5_CVAR_RES) && ue5_aspect_window()) {
+        int ww = 0, wh = 0;
+        ue5_window_shape(&ww, &wh);
+        if (wh >= 360) lines = wh & ~1;
+    }
+    if (lines > 0) ue5_frame_size((uint32_t)lines, &w, &h);
+    if ((uint64_t)w * h > 3840ull * 2160) {
+        uint64_t vram = vk_vram_bytes_early();
+        extra += vram >= 31ull << 30 ? UE5_HIRES_EXTRA_32GB : UE5_HIRES_EXTRA;
+        rt_log("resolution: %llu MiB of video memory; the game's memory pool grows by %llu MiB",
+               (unsigned long long)(vram >> 20), (unsigned long long)(extra >> 20));
+    }
     return extra;
 }
 
@@ -463,6 +492,7 @@ void res_live_snapshot(unsigned win_sz[2], unsigned crop_sz[2], unsigned out_tgt
 // Mario Tennis Fever picks a 16:9 frame in subsdk0 f_700205e8fc, then scale mode 1/2 at
 // *(*(0x7002560000+0xef0)) shrinks it (mode 2 -> 2/3). Stock docked ends at 1706x960.
 #define MTF_LINES_MAX 2160
+#define UE5_LINES_MAX 4320   // 7680x4320; Unreal Engine 5 sizes its targets from r.SetRes, up to 16384 a side
 
 static int g_mtf_boot_lines = -1;
 static volatile uint32_t g_mtf_base_w, g_mtf_base_h, g_mtf_tgt_w, g_mtf_tgt_h;
@@ -472,7 +502,8 @@ static int parse_mtf_lines_cfg(void) {
     if (!v || !strcmp(v, "original")) return 0;
     int lines = atoi(v);
     if (lines < 360) return 0;
-    return lines > MTF_LINES_MAX ? MTF_LINES_MAX : lines & ~1;
+    int max = game_profile_has(GAME_QUIRK_UE5_CVAR_RES) ? UE5_LINES_MAX : MTF_LINES_MAX;
+    return lines > max ? max : lines & ~1;
 }
 
 static int mtf_latch_boot_lines(void) {
@@ -792,26 +823,161 @@ static void ue5_cvar_set_ascii(Cpu *c, uint64_t mgr, const char *name, const cha
     rt_dispatch(c);
 }
 
+void ue5_cvar_set(Cpu *c, const char *name, const char *val) {
+    if (!plat_mem_readable(0x7009635d70ull, 8)) return;
+    uint64_t saved_x[sizeof c->x / sizeof c->x[0]], saved_pc = c->pc;
+    memcpy(saved_x, c->x, sizeof saved_x);
+    ue5_cvar_set_ascii(c, LD64(0x7009635d70ull), name, val);
+    memcpy(c->x, saved_x, sizeof saved_x);
+    c->pc = saved_pc;
+}
+
+// NS2_ASPECT=window: the window's drawable in pixels (the settings' window size until the window exists).
+static void ue5_window_shape(int *w, int *h) {
+    wsys_client_size(w, h);
+    if (*w <= 0 || *h <= 0) gfx_cfg_window_size(w, h);
+}
+
+static int ue5_aspect_window(void) {
+    const char *asp = cfg_value("NS2_ASPECT");
+    return asp && !strcmp(asp, "window");
+}
+
+// The frame's shape under NS2_ASPECT, as width over height. auto takes the monitor's shape in fullscreen and the
+// window's otherwise; a shape between the ones below counts as the nearest smaller one, and bars fill the rest.
+static double ue5_frame_aspect(void) {
+    const char *asp = cfg_value("NS2_ASPECT");
+    if (!asp) return 16.0 / 9.0;
+    if (!strcmp(asp, "window")) {
+        int ww = 0, wh = 0;
+        ue5_window_shape(&ww, &wh);
+        if (ww > 0 && wh > 0) return (double)ww / (double)wh;
+    }
+    if (!strcmp(asp, "32:9")) return 32.0 / 9.0;
+    if (!strcmp(asp, "21:9")) return 64.0 / 27.0;
+    if (!strcmp(asp, "16:10")) return 16.0 / 10.0;
+    if (!strcmp(asp, "auto")) {
+        int ww = 0, wh = 0;
+        if (!gfx_cfg_fullscreen() || !gfx_window_monitor_size(&ww, &wh)) gfx_cfg_window_size(&ww, &wh);
+        if (ww > 0 && wh > 0) {
+            double r = (double)ww / (double)wh;
+            if (r >= 3.5) return 32.0 / 9.0;
+            if (r >= 2.15) return 64.0 / 27.0;
+            if (r >= 1.55 && r <= 1.65) return 16.0 / 10.0;
+        }
+    }
+    return 16.0 / 9.0;
+}
+
+static int ue5_non16x9_active(void) {
+    if (ue5_aspect_window()) {
+        int ww = 0, wh = 0;
+        ue5_window_shape(&ww, &wh);
+        return ww > 0 && wh > 0 && (int64_t)ww * 9 != (int64_t)wh * 16;
+    }
+    return fabs(ue5_frame_aspect() - 16.0 / 9.0) > 0.01;
+}
+
+// The frame NS2_RESOLUTION and NS2_ASPECT ask for: that many lines, as wide as the shape makes them. A wide frame has no
+// more pixels than 7680x4320, the largest size the game's memory pool is made for; above that both sides shrink.
+#define UE5_PIXELS_MAX (7680.0 * 4320.0)
+static void ue5_frame_size(uint32_t lines, uint32_t *w, uint32_t *h) {
+    double asp = ue5_frame_aspect();
+    uint32_t th = lines & ~1u;
+    if (th * asp * th > UE5_PIXELS_MAX + 1.0) th = (uint32_t)sqrt(UE5_PIXELS_MAX / asp) & ~1u;
+    uint32_t tw = 0;
+    if (ue5_aspect_window()) {
+        int ww = 0, wh = 0;
+        ue5_window_shape(&ww, &wh);
+        if (ww > 0 && wh > 0)
+            tw = (uint32_t)(((uint64_t)th * (uint32_t)ww + (uint32_t)wh / 2) / (uint32_t)wh) & ~1u;
+    }
+    if (!tw) {
+        tw = (uint32_t)(th * asp + 0.01) & ~1u;
+        if (asp > 2.3 && asp < 2.4) {   // the sizes 21:9 monitors have
+            if (th == 1440) tw = 3440;
+            else if (th == 1080) tw = 2560;
+            else if (th == 2160) tw = 5120;
+        }
+    }
+    *w = tw;
+    *h = th;
+}
+
 void __wrap_f_700049829c(Cpu *c) {
     if (__real_f_700049829c) __real_f_700049829c(c);
     else {
         GuestFn orig = rt_dispatch_lookup(0x700049829cull);
         if (orig) orig(c);
     }
+    if (game_profile_has(GAME_QUIRK_UE5_NO_HANG_DETECTOR) && plat_mem_readable(0x7009635d70ull, 8)) {
+        uint64_t mgr = LD64(0x7009635d70ull);
+        if (mgr) {
+            uint64_t saved_x[31];
+            uint64_t saved_pc = c->pc;
+            memcpy(saved_x, c->x, sizeof saved_x);
+            ue5_cvar_set_ascii(c, mgr, "gc.EnableTimeoutOnPendingDestroyedObjectInShipping", "0");
+            memcpy(c->x, saved_x, sizeof saved_x);
+            c->pc = saved_pc;
+            uint8_t cur = plat_mem_readable(0x70091c55f0ull, 1) ? LD8(0x70091c55f0ull) : 0xff;
+            if (cur != 0 && plat_mem_readable(0x70091c55f0ull, 1)) {
+                ST8(0x70091c55f0ull, 0u);
+                cur = LD8(0x70091c55f0ull);
+            }
+            static int gc_logged;
+            if (!gc_logged) {
+                gc_logged = 1;
+                rt_log("ue5: GC pending-destroy timeout disabled (gc.EnableTimeoutOnPendingDestroyedObjectInShipping=%u)",
+                       (unsigned)cur);
+            }
+        }
+    }
     if (!game_profile_has(GAME_QUIRK_UE5_CVAR_RES)) return;
     int lines = res_mtf_lines();
-    if (lines <= 0) return;
+    int non16x9 = ue5_non16x9_active();
+    const char *rs = cfg_value("NS2_RENDER_SCALE");
+    int custom_rs = rs && strcmp(rs, "game");
+    const char *up = cfg_value("NS2_UPSCALER");
+    int want_temporal_sr = up && (!strcmp(up, "dlss") || !strcmp(up, "fsr4") || !strcmp(up, "fsr3") || !strcmp(up, "xess"));
+    int want_dlss = want_temporal_sr;
     if (!plat_mem_readable(0x7009635d70ull, 8)) return;
     uint64_t mgr = LD64(0x7009635d70ull);
     if (!mgr) return;
+    if (lines <= 0 && !non16x9 && !custom_rs && !want_dlss) {
+        // Stock original resolution: clamp UE5 DynamicRes minimum so a shader stall or level load on a 4 GB GPU
+        // never collapses the 3D scene to blurry 640x360 (50%), while leaving stock resolution tiers intact.
+        uint64_t saved_x[31];
+        uint64_t saved_pc = c->pc;
+        memcpy(saved_x, c->x, sizeof saved_x);
+        ue5_cvar_set_ascii(c, mgr, "r.DynamicRes.MinScreenPercentage", "75");
+        memcpy(c->x, saved_x, sizeof saved_x);
+        c->pc = saved_pc;
+        rt_log("resolution: UE5 original tier active (DynamicRes min clamped to 75%%)");
+        return;
+    }
 
-    uint32_t th = (uint32_t)lines & ~1u;
-    uint32_t tw = ((uint32_t)lines * 16u / 9u) & ~1u;
+    const char *asp = cfg_value("NS2_ASPECT");
+    uint32_t req_lines = (lines > 0 ? (uint32_t)lines : 1080u) & ~1u;
+    if (lines <= 0 && ue5_aspect_window()) {
+        // The render height is the drawable's; the width follows the window's shape
+        int ww = 0, wh = 0;
+        ue5_window_shape(&ww, &wh);
+        if (wh >= 360) req_lines = (uint32_t)wh & ~1u;
+    }
+    uint32_t tw, th;
+    ue5_frame_size(req_lines, &tw, &th);
     int pct = 100;
-    const char *rs = cfg_value("NS2_RENDER_SCALE");
-    if (rs && strcmp(rs, "game")) {
+    if (custom_rs) {
         int v = atoi(rs);
         if (v >= 25 && v <= 200) pct = v;
+    } else if (want_temporal_sr) {
+        const char *pre = cfg_value("NS2_UPSCALER_PRESET");
+        if (pre && !strcmp(pre, "ultra_performance")) pct = 33;
+        else if (pre && !strcmp(pre, "performance")) pct = 50;
+        else if (pre && !strcmp(pre, "balanced")) pct = 58;
+        else if (pre && !strcmp(pre, "quality")) pct = 67;
+        else if (pre && !strcmp(pre, "ultra_quality")) pct = 77;
+        else pct = 100;
     }
     char res_buf[32], pct_buf[16];
     snprintf(res_buf, sizeof res_buf, "%ux%uf", tw, th);
@@ -823,24 +989,35 @@ void __wrap_f_700049829c(Cpu *c) {
 
     ue5_cvar_set_ascii(c, mgr, "r.SetRes", res_buf);
     ue5_cvar_set_ascii(c, mgr, "r.DynamicRes.OperationMode", "0");
+    ue5_cvar_set_ascii(c, mgr, "r.DynamicRes.MinScreenPercentage", pct_buf);
+    ue5_cvar_set_ascii(c, mgr, "r.DynamicRes.MaxScreenPercentage", pct_buf);
     ue5_cvar_set_ascii(c, mgr, "r.ScreenPercentage", pct_buf);
     ue5_cvar_set_ascii(c, mgr, "r.SecondaryScreenPercentage.GameViewport", "100");
+    if (want_dlss) {
+        ue5_cvar_set_ascii(c, mgr, "r.NGX.Enable", "1");
+        ue5_cvar_set_ascii(c, mgr, "r.NGX.DLSS.Enable", "1");
+        ue5_cvar_set_ascii(c, mgr, "r.AntiAliasingMethod", "2");
+        ue5_cvar_set_ascii(c, mgr, "r.TemporalAA.Upscaler", "1");
+        ue5_cvar_set_ascii(c, mgr, "r.TemporalAA.Upsampling", "1");
+    }
 
     memcpy(c->x, saved_x, sizeof saved_x);
     c->pc = saved_pc;
-    rt_log("resolution: UE5 CVar target %ux%u (NS2_RESOLUTION=%d, ScreenPercentage=%d%%, DynamicRes=off)",
-           tw, th, lines, pct);
+    rt_log("resolution: UE5 CVar target %ux%u (NS2_RESOLUTION=%d, NS2_ASPECT=%s, ScreenPercentage=%d%%, DLSS=%d, DynamicRes=off)",
+           tw, th, lines, asp ? asp : "fit", pct, want_dlss);
 }
 
 void __wrap_f_700582d83c(Cpu *c) {
-    if (game_profile_has(GAME_QUIRK_UE5_CVAR_RES) && res_mtf_lines() > 0) {
+    if (game_profile_has(GAME_QUIRK_UE5_CVAR_RES) &&
+        (res_mtf_lines() > 0 || ue5_non16x9_active() || strcmp(cfg_value("NS2_RENDER_SCALE"), "game") ||
+         !strcmp(cfg_value("NS2_UPSCALER"), "dlss") || vk_fsr4_wanted() || vk_xess_wanted())) {
         if (c->x[0] && plat_mem_readable(c->x[0] + 0x39ull, 1))
             ST8(c->x[0] + 0x39ull, (uint32_t)c->x[1]);
         static int logged;
         if (!logged) {
             logged = 1;
-            rt_log("resolution: skipped internal UE5 r.SetRes preset %u (NS2_RESOLUTION=%d active)",
-                   (unsigned)(c->x[1] & 0xffu), res_mtf_lines());
+            rt_log("resolution: skipped internal UE5 r.SetRes preset %u (NS2_RESOLUTION=%d, NS2_ASPECT=%s active)",
+                   (unsigned)(c->x[1] & 0xffu), res_mtf_lines(), cfg_value("NS2_ASPECT"));
         }
         return;
     }
@@ -852,10 +1029,13 @@ void __wrap_f_700582d83c(Cpu *c) {
 }
 
 void __wrap_f_7002d7a41c(Cpu *c) {
-    if (game_profile_has(GAME_QUIRK_UE5_CVAR_RES) && res_mtf_lines() > 1080) {
+    if (game_profile_has(GAME_QUIRK_UE5_CVAR_RES) && (res_mtf_lines() > 1080 || ue5_non16x9_active())) {
         int32_t w = (int32_t)(c->x[1] & 0xffffffffull);
         int32_t h = (int32_t)((c->x[1] >> 32) & 0xffffffffull);
-        if (w > 1920 && h > 1080) {
+        // Non-16:9 shapes take the 1080p scale times min(w / 1920, h / 1080) (hud_plan.c ui_scale),
+        // so the game's 16:9 layout fits narrow and wide windows cleanly (1240x1080 cut dialogs without this).
+        int non16x9_shape = ue5_non16x9_active() && w > 0 && h > 0 && (int64_t)w * 9 != (int64_t)h * 16;
+        if (w > 1920 || h > 1080 || non16x9_shape) {
             static float base_1080_dpi = 0.0f;
             if (base_1080_dpi <= 0.0f) {
                 uint64_t saved_x0 = c->x[0], saved_x1 = c->x[1], saved_lr = c->x[30];
@@ -872,9 +1052,7 @@ void __wrap_f_7002d7a41c(Cpu *c) {
                 c->x[1] = saved_x1;
                 c->x[30] = saved_lr;
             }
-            float sx = (float)w / 1920.0f;
-            float sy = (float)h / 1080.0f;
-            float dpi = base_1080_dpi * (sx < sy ? sx : sy);
+            float dpi = base_1080_dpi * hud_plan(w, h, 0).ui_scale;
             uint32_t bits;
             memcpy(&bits, &dpi, sizeof bits);
             c->v[0] = (uint64_t)bits;
@@ -891,6 +1069,61 @@ void __wrap_f_7002d7a41c(Cpu *c) {
         GuestFn orig = rt_dispatch_lookup(0x7002d7a41cull);
         if (orig) orig(c);
     }
+}
+
+// ---- UE5 field of view for non-16:9 shapes (NS2_ASPECT=window / 21:9 / 32:9 / 16:10 / auto)
+// f_7002424940 is FMinimalViewInfo::CalculateProjectionMatrixGivenViewRectangle(ViewInfo x0, default
+// AspectRatioAxisConstraint w1, ConstrainedViewRectangle x2, InOutProjectionData x3) of the 1.0.2 main module. It reads
+// ViewInfo.FOV +0x30, AspectRatio +0x54, the AspectRatioAxisConstraint override (TOptional: value +0x58, set +0x5c),
+// bConstrainAspectRatio (+0x60 bit 0) and ProjectionMode +0x61, and the view rectangle at InOutProjectionData +0x120.
+// With AspectRatio_MaintainYFOV (0) and r.UseLegacyMaintainYFOVViewMatrix off (the byte behind 0x7009e13e48), it
+// takes the vertical angle from FOV and the camera's AspectRatio, so a view wider than 16:9 keeps the 16:9 vertical
+// view and widens (Hor+). AspectRatio_MaintainXFOV (1) keeps the horizontal angle, so a taller view grows upward and
+// downward (Vert+). The wrap picks the axis by the view rectangle's shape against 16:9; at 16:9 it changes nothing.
+// The game's cameras set bConstrainAspectRatio with a 16:9 AspectRatio, which pillarboxes or letterboxes the view
+// inside a render target of another shape; the wrap clears the bit for the call so the view fills the rectangle, and
+// restores it and the axis override after.
+extern void __real_f_7002424940(Cpu *c) __attribute__((weak));
+
+void __wrap_f_7002424940(Cpu *c) {
+    uint64_t vi = c->x[0], pd = c->x[3];
+    int forced = 0;
+    uint8_t opt_set = 0, flags60 = 0;
+    if (game_profile_has(GAME_QUIRK_UE5_CVAR_RES) && ue5_non16x9_active() && vi && pd &&
+        plat_mem_readable(vi, 0x64) && plat_mem_readable(pd + 0x120ull, 16)) {
+        int32_t sx = (int32_t)LD32(pd + 0x128ull) - (int32_t)LD32(pd + 0x120ull);
+        int32_t sy = (int32_t)LD32(pd + 0x12cull) - (int32_t)LD32(pd + 0x124ull);
+        int64_t wide = (int64_t)sx * 9 - (int64_t)sy * 16;
+        if (sx > 0 && sy > 0 && wide != 0) {
+            uint32_t axis = wide > 0 ? 0u : 1u;   // MaintainYFOV wider than 16:9, MaintainXFOV taller
+            static int32_t logged_sx, logged_sy;
+            if (logged_sx != sx || logged_sy != sy) {
+                logged_sx = sx, logged_sy = sy;
+                uint64_t legacy_p = plat_mem_readable(0x7009e13e48ull, 8) ? LD64(0x7009e13e48ull) : 0;
+                uint32_t fov = LD32(vi + 0x30ull), ar = LD32(vi + 0x54ull);
+                float fovf, arf;
+                memcpy(&fovf, &fov, 4), memcpy(&arf, &ar, 4);
+                rt_log("resolution: view %dx%d: axis %s (game's %u, override %u/%u, FOV %.2f, camera aspect %.4f, "
+                       "constrain %u, projection %u, legacy YFOV %d)", sx, sy, axis ? "MaintainXFOV" : "MaintainYFOV",
+                       (unsigned)(c->x[1] & 0xff), (unsigned)LD8(vi + 0x5cull), (unsigned)LD8(vi + 0x58ull), fovf, arf,
+                       (unsigned)(LD8(vi + 0x60ull) & 1), (unsigned)LD8(vi + 0x61ull),
+                       legacy_p && plat_mem_readable(legacy_p, 1) ? (int)LD8(legacy_p) : -1);
+            }
+            c->x[1] = axis;
+            opt_set = (uint8_t)LD8(vi + 0x5cull);
+            if (opt_set) ST8(vi + 0x5cull, 0u);   // a camera's own axis would win over the argument
+            flags60 = (uint8_t)LD8(vi + 0x60ull);
+            if (flags60 & 1) ST8(vi + 0x60ull, flags60 & ~1u);   // bConstrainAspectRatio off: no bars
+            forced = 1;
+        }
+    }
+    if (__real_f_7002424940) __real_f_7002424940(c);
+    else {
+        GuestFn orig = rt_dispatch_lookup(0x7002424940ull);
+        if (orig) orig(c);
+    }
+    if (forced && opt_set) ST8(vi + 0x5cull, opt_set);
+    if (forced && (flags60 & 1)) ST8(vi + 0x60ull, LD8(vi + 0x60ull) | 1u);
 }
 
 // ---- UE5 Thread Hang Detector Guard (GAME_QUIRK_UE5_NO_HANG_DETECTOR)
@@ -919,10 +1152,10 @@ void __wrap_f_70000a8f40(Cpu *c) {
 }
 
 // ---- Engine Render CVar Hooks (GAME_QUIRK_VGAME_CVAR_RES)
-// Drives NS2_RESOLUTION and native anti-aliasing cleanly through the engine's central config getter
+// Drives NS2_RESOLUTION and native anti-aliasing cleanly through Star Fox's central config getter
 // (f_700b6ac800(mgr, name, hash, type, flags, out_ptr): type 1=bool, 2=int32, 3=float).
-// Disables guest DLSS (whose Switch 2 NN path is a plain blit stub on PC, which otherwise caps the 3D scene
-// to 720p and skips native AA) and locks render.resolution_scale / dynres to 1.0x at the user's NS2_RESOLUTION.
+// Disables guest DLSS/NDSR (Switch 2 Tensor-Core paths) and locks render.resolution_scale / dynres
+// to 1.0x at the user's NS2_RESOLUTION.
 extern void __real_f_700b6ac800(Cpu *c) __attribute__((weak));
 
 void __wrap_f_700b6ac800(Cpu *c) {

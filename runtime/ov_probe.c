@@ -14,6 +14,7 @@
 
 #include "cfg.h"
 #include "fs.h"
+#include "game_profile.h"
 #include "gfx.h"
 #include "host.h"
 #include "input.h"
@@ -246,10 +247,13 @@ static void set_env(const char *name, const char *value) { plat_setenv(name, val
 static void probe_oe(void) {
     char *keep_lang = cfg_get("TOTK_LANG") ? strdup(cfg_get("TOTK_LANG")) : NULL;
     char *keep_locale = cfg_get("TOTK_LOCALE") ? strdup(cfg_get("TOTK_LOCALE")) : NULL;
-    static const struct { const char *lang, *locale, *want; } cases[] = {
+    const char *want_ru = game_profile_has(GAME_QUIRK_NO_RU) ? "en-US" : "ru";
+    const char *want_pt = game_profile_has(GAME_QUIRK_PT_BR) ? "pt-BR" : "pt";
+    const struct { const char *lang, *locale, *want; } cases[] = {
         {NULL, "en-US", "en-US"}, {NULL, "be-BY", "en-US"}, {NULL, "xx", "en-US"},     {NULL, "ja-JP", "ja"},
         {NULL, "fr-CA", "fr-CA"}, {NULL, "es-MX", "es-419"}, {NULL, "es_ES", "es"},     {NULL, "zh-Hant-TW", "zh-Hant"},
-        {NULL, "zh-CN", "zh-Hans"}, {NULL, "en-GB", "en-GB"}, {NULL, "ru", "ru"},       {"ja", "fr-FR", "ja"},
+        {NULL, "zh-CN", "zh-Hans"}, {NULL, "en-GB", "en-GB"}, {NULL, "ru", want_ru},   {NULL, "pt-BR", want_pt},
+        {NULL, "pt-PT", want_pt}, {"pt", NULL, want_pt},      {"ja", "fr-FR", "ja"},
         {"en-US", NULL, "en-US"}, {"zh-CN", NULL, "zh-Hans"}, {"zh-TW", NULL, "zh-Hant"},
         {"zh-Hans", NULL, "zh-Hans"}, {"zh-Hant", NULL, "zh-Hant"}};
     int bad = 0;
@@ -646,9 +650,9 @@ static void probe_media_gfx(void) {
 // ---- software keyboard (swkbd.c): ShowKeyboardArg built by the SDK's own setters, as the horse naming does
 enum { KB_TYPE = 0x00, KB_DISABLED = 0x1c, KB_HEADER = 0x24, KB_GUIDE = 0x1a8, KB_MAX_LEN = 0x3ac, KB_MIN_LEN = 0x3b0,
        KB_UTF8 = 0x3bd, KB_INIT_LEN = 0x3c4, STRING_SIZE = 0x7d4, SWKBD_CANCELED = 0x29f };
-#define ARG_WORK (RT_V143 ? 0x518 : 0x4d0)   // SDK 20.5 grew KeyboardConfig (swkbd.c)
+#define ARG_WORK ((RT_V143 || game_profile_has(GAME_QUIRK_SWKBD_SDK205)) ? 0x518 : 0x4d0)   // SDK 20.5 grew KeyboardConfig (swkbd.c)
 #define ARG_WORK_SIZE (ARG_WORK + 8)
-#define ARG_SIZE (RT_V143 ? 0x548 : 0x500)
+#define ARG_SIZE ((RT_V143 || game_profile_has(GAME_QUIRK_SWKBD_SDK205)) ? 0x548 : 0x500)
 
 static uint64_t sdk(const char *name) {
     uint64_t a = ldr_symbol(name);

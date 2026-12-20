@@ -17,6 +17,7 @@
 #include "cfg.h"
 #include "fs.h"
 #include "gfx.h"
+#include "hdr.h"
 #include "kernel.h"
 #include "nvn_api.h"
 #include "ov.h"
@@ -223,11 +224,20 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
     free(raw);
 }
 
+// An HDR back buffer read for a PNG: SDR with paper white at full white; the log gets the luminance that is lost.
+static void hdr_shot(uint8_t *px, uint64_t n) {
+    HdrSettings s;
+    hdr_settings(&s);
+    float peak = hdr_to_srgb8((const uint32_t *)px, VK_FORMAT_A2B10G10R10_UNORM_PACK32, px, n, (float)s.paper);
+    rt_log("hdr: back buffer peaks at %.0f cd/m2 (PNG: SDR, white at %d)", peak, s.paper);
+}
+
 static void save_shot(const tex_t *t, const int crop[4], const char *path) {
     int fmt = t->d.format;
     int bgra = fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB;
-    if (!bgra && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB)
-        rt_fatal("boot: --shot supports 8-bit RGBA and BGRA targets, the presented texture has NVN format %#x", fmt);
+    int hdr = fmt == NVN_FORMAT_RGB10A2;   // an HDR back buffer (hdr.c)
+    if (!bgra && !hdr && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB)
+        rt_fatal("boot: --shot supports 8-bit RGBA and BGRA and HDR10 targets, the presented texture has NVN format %#x", fmt);
     // Prefer host image size (MTF supersample may be larger than guest NVN width/height).
     uint32_t w = t->d.width, h = t->d.height;
     const VkTexImage *him = vk_texture_get(t);
@@ -242,6 +252,7 @@ static void save_shot(const tex_t *t, const int crop[4], const char *path) {
     NVNcopyRegion r = {.width = (int)w, .height = (int)h, .depth = 1};
     if (gfx_replay_async()) gfx_backend()->finish();   // the presented frame may still be queued for the replay
     gfx_backend()->read_texels(t, &view, &r, px, 4ull * w, 4ull * w * h);
+    if (hdr) hdr_shot(px, (uint64_t)w * h);
     if (bgra)
         for (uint64_t i = 0; i < 4ull * w * h; i += 4) {
             uint8_t x = px[i];
@@ -304,7 +315,8 @@ static void series_shot(const tex_t *t, uint64_t n) {
     }
     int fmt = t->d.format;
     int bgra = fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB;
-    if (!bgra && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB) return;
+    int hdr = fmt == NVN_FORMAT_RGB10A2;
+    if (!bgra && !hdr && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB) return;
     uint32_t w = t->d.width, h = t->d.height, ow = full ? w : 480, oh = full ? h : 270;
     uint8_t *px = malloc(4ull * w * h), *out = malloc(4ull * ow * oh);
     if (!px || !out) rt_fatal("boot: out of memory for a TOTK_SHOTS frame");
@@ -313,6 +325,7 @@ static void series_shot(const tex_t *t, uint64_t n) {
     NVNcopyRegion r = {.width = (int)w, .height = (int)h, .depth = 1};
     if (gfx_replay_async()) gfx_backend()->finish();   // the presented frame may still be queued for the replay
     gfx_backend()->read_texels(t, &view, &r, px, 4ull * w, 4ull * w * h);
+    if (hdr) hdr_shot(px, (uint64_t)w * h);
     for (uint32_t y = 0; y < oh; y++)
         for (uint32_t x = 0; x < ow; x++) {
             uint32_t x0 = x * w / ow, x1 = (x + 1) * w / ow, y0 = y * h / oh, y1 = (y + 1) * h / oh;
@@ -354,6 +367,7 @@ void rt_frame_presented(const tex_t *t, const int crop[4], uint64_t n) {
     fflush(stderr);
     fs_save_flush();
     vk_pipeline_save();   // no-op without the Vulkan back end
+    gfx_shader_fold_user_pack();
     prof_write();
     fflush(stderr);
     plat_exit(0);

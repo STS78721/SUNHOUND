@@ -9,7 +9,7 @@ layout(set = 0, binding = 0) uniform sampler2D src;
 layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dst;
 
 layout(push_constant) uniform Params {
-    vec4 size;   // width, height, sharpness in stops (0 = most), unused
+    vec4 size;   // width, height, sharpness in stops (0 = most), largest value a channel may end at (the peak of an HDR picture)
 } pc;
 
 #define A_GPU 1
@@ -24,6 +24,7 @@ void put(AU2 p, AU4 con) {
     if (p.x >= uint(pc.size.x) || p.y >= uint(pc.size.y)) return;
     AF3 c;
     FsrRcasF(c.r, c.g, c.b, p, con);
+    c = min(c, AF3(pc.size.w));
     imageStore(dst, ivec2(p), vec4(c, 1.0));
 }
 

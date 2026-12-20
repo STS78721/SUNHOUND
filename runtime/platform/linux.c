@@ -337,7 +337,10 @@ PlatFiber *plat_fiber_new(size_t stack, void (*fn)(void *arg), void *arg) {
     mprotect(m, 4096, PROT_NONE);
     f->stack = m, f->size = stack;
     uint64_t *top = (uint64_t *)(((uintptr_t)m + stack) & ~(uintptr_t)15);
-    uint64_t *sp = top - 10;   // fpu state (2 words), r15, r14, r13, r12, rbx, rbp, return address, padding
+    // x86-64 SysV ABI: plat_fiber_swap pops 9 qwords (fpu+mxcsr, 6 GPRs, ret -> plat_fiber_entry),
+    // so `top - 11` leaves %rsp = top - 16 (% 16 == 0) before `callq *%r12`, entering fn(arg) with
+    // %rsp % 16 == 8 as required for 16-byte aligned SSE/AVX stack spills (movaps/vmovaps).
+    uint64_t *sp = top - 11;   // fpu state (2 words), r15..rbp (6), return address (1), 16B sentinel (2)
     sp[0] = 0x037f;            // x87 control word: the default
     sp[1] = 0x1f80;            // MXCSR: the default
     sp[2] = sp[3] = 0;         // r15, r14
@@ -345,7 +348,7 @@ PlatFiber *plat_fiber_new(size_t stack, void (*fn)(void *arg), void *arg) {
     sp[5] = (uint64_t)(uintptr_t)fn;    // r12
     sp[6] = sp[7] = 0;         // rbx, rbp
     sp[8] = (uint64_t)(uintptr_t)plat_fiber_entry;
-    sp[9] = 0;
+    sp[9] = sp[10] = 0;
     f->sp = sp;
     return f;
 }
@@ -727,6 +730,10 @@ int plat_file_replace(const char *from, const char *to) {
     return 1;
 }
 
+int plat_file_replace_nosync(const char *from, const char *to) {
+    return rename(from, to) == 0;
+}
+
 int plat_file_write_atomic(const char *path, const void *data, size_t n) {
     // A rename replaces a read-only file here (only the folder's permission counts) but not on Windows: a file the
     // player made read-only stays as it is on both.
@@ -742,6 +749,20 @@ int plat_file_write_atomic(const char *path, const void *data, size_t n) {
         sync_dir_of(path);
         return 1;
     }
+    unlink(tmp);
+    return 0;
+}
+
+int plat_file_write_cache(const char *path, const void *data, size_t n) {
+    if (access(path, W_OK) && errno != ENOENT) return 0;
+    char tmp[PATH_MAX + 48];
+    int len = snprintf(tmp, sizeof tmp, "%s.%u.%u.tmp", path, plat_process_id(), plat_thread_id());
+    if (len < 0 || len >= (int)sizeof tmp) return 0;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return 0;
+    int ok = write_all(fd, data, n);
+    ok = close(fd) == 0 && ok;
+    if (ok && !rename(tmp, path)) return 1;
     unlink(tmp);
     return 0;
 }
@@ -984,9 +1005,15 @@ int plat_mem_read(uint64_t addr, void *out, size_t n) {
 
 int plat_mem_readable(uint64_t addr, uint64_t n) {
     uint8_t b;
-    uint64_t end = addr + (n ? n : 1);
-    for (uint64_t a = addr; a < end; a = (a | 4095) + 1)
+    uint64_t len = n ? n : 1;
+    if (len > UINT64_MAX - addr) return 0;
+    uint64_t end = addr + len;
+    for (uint64_t a = addr; a < end;) {
         if (!plat_mem_read(a, &b, 1)) return 0;
+        uint64_t next = (a | 4095) + 1;
+        if (next <= a) break;
+        a = next;
+    }
     return 1;
 }
 
@@ -1264,13 +1291,9 @@ void plat_exit(int code) {
     _exit(code);
 }
 
-static uint32_t g_env_gen;
 int plat_setenv(const char *name, const char *value) {
-    int ok = (value ? setenv(name, value, 1) : unsetenv(name)) == 0;
-    __atomic_add_fetch(&g_env_gen, 1u, __ATOMIC_RELEASE);
-    return ok;
+    return (value ? setenv(name, value, 1) : unsetenv(name)) == 0;
 }
-uint32_t plat_env_gen(void) { return __atomic_load_n(&g_env_gen, __ATOMIC_ACQUIRE); }
 
 uint32_t plat_process_id(void) { return (uint32_t)getpid(); }
 

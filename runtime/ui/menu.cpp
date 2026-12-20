@@ -39,6 +39,9 @@ static int g_font_bad;
 extern "C" {
 #include "cfg.h"
 #include "game_profile.h"
+#include "hdr.h"
+#include "stereo.h"
+#include "stereo_leia.h"
 #include "input.h"
 #include "input_map.h"
 #include "perfmon.h"
@@ -46,6 +49,14 @@ extern "C" {
 #include "sysinfo.h"
 #include "ui/menu.h"
 #include "ui_text.h"
+#include "vk_dlss.h"
+#include "vk_dlssnr.h"
+#include "vk_fg.h"
+#include "vk_framewarp.h"
+#include "vk_fsr4.h"
+#include "vk_fsr_fg.h"
+#include "vk_xefg.h"
+#include "vk_xess.h"
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void vk_queue_lock(void);
 void vk_queue_unlock(void);
@@ -61,6 +72,7 @@ int vk_gpu_is_rx9000(void);
 int vk_gpu_is_intel(void);
 int vk_gpu_is_intel_arc(void);
 int vk_has_amd_antilag(void);
+int vk_has_reflex(void);
 int vk_fg_active_multiplier(void);
 
 double frame_step_limit_hz(void);
@@ -131,6 +143,15 @@ extern "C" void menu_event_mouse_button(int button, int down) { push({EV_BUTTON,
 extern "C" void menu_event_wheel(float dx, float dy) { push({EV_WHEEL, 0, 0, dx, dy}); }
 extern "C" void menu_event_focus(int focused) { push({EV_FOCUS, focused, 0, 0, 0}); }
 
+// In 3D the menu is drawn once for each eye, squeezed like the game's picture. 0: not in 3D, 1: side by side, 2: over/under
+static int eyes_split() { return !stereo_active() ? 0 : stereo_over_under() ? 2 : 1; }
+
+// The coordinate that is halved; null where the mouse already points at the whole picture (2D, a LeiaSR display)
+static float *eyes_axis(float &x, float &y) {
+    if (!eyes_split() || stereo_leia_chosen()) return nullptr;
+    return eyes_split() == 2 ? &y : &x;
+}
+
 static void drain_events(ImGuiIO &io) {
     Ev q[EV_MAX];
     plat_mutex_lock(&ev_lock);
@@ -142,7 +163,15 @@ static void drain_events(ImGuiIO &io) {
         const Ev &e = q[i];
         switch (e.type) {
         case EV_KEY: io.AddKeyEvent((ImGuiKey)e.a, e.b != 0); break;
-        case EV_POS: io.AddMousePosEvent(e.x, e.y); break;
+        case EV_POS: {
+            float x = e.x, y = e.y;
+            if (float *v = eyes_axis(x, y)) {   // either eye's copy of the menu can be pointed at
+                const float size = eyes_split() == 2 ? io.DisplaySize.y : io.DisplaySize.x;
+                *v = (*v >= size / 2 ? *v - size / 2 : *v) * 2;
+            }
+            io.AddMousePosEvent(x, y);
+            break;
+        }
         case EV_BUTTON: io.AddMouseButtonEvent(e.a, e.b != 0); break;
         case EV_WHEEL: io.AddMouseWheelEvent(e.x, e.y); break;
         case EV_FOCUS: io.AddFocusEvent(e.a != 0); break;
@@ -286,7 +315,7 @@ static int vk_up(const MenuTarget *t) {
     ii.Queue = t->queue;
     ii.DescriptorPoolSize = 16;
     ii.MinImageCount = 2;
-    ii.ImageCount = 4;   // vertex buffers rotate per recorded frame: more than gfx_present.c's 2 frames in flight
+    ii.ImageCount = 8;   // vertex buffers rotate per recorded frame: headroom for 4x FrameGen + 4 frames in flight
     ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     ii.UseDynamicRendering = true;
     g_vk_fmt = t->format;
@@ -474,13 +503,14 @@ static void list_gpus(VkInstance inst) {
     g_gpu_n = (int)n;
 }
 
-// Window sizes: the common 16:9 sizes that fit the monitor, the 1920x1080 default and the current size.
-static const int kSizes[][2] = {{1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3200, 1800},
-                                {3840, 2160}};
+// Window sizes, by area: the common 16:9 and ultrawide sizes that fit the monitor, the 1920x1080 default and the current size.
+static const int kSizes[][2] = {{1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1080}, {2560, 1440},
+                                {3840, 1080}, {3440, 1440}, {3200, 1800}, {5120, 1440}, {3840, 2160}, {5120, 2160},
+                                {7680, 2160}, {6144, 3456}, {7680, 4320}};
 enum { MAX_SIZES = sizeof kSizes / sizeof *kSizes + 1 };
 
 static void row_window_size(void) {
-    if (cfg_bool("NS2_FULLSCREEN")) opt_disable_next(UI_MENU_WINDOWED_ONLY);
+    if (strcmp(cfg_value("NS2_FULLSCREEN"), "0") != 0) opt_disable_next(UI_MENU_WINDOWED_ONLY);
     int sz[MAX_SIZES][2], n = 0, mw = 0, mh = 0, cw = 0, ch = 0;
     int have = gfx_window_monitor_size(&mw, &mh);
     int cur_ok = sscanf(cfg_value("NS2_WINDOW_SIZE"), "%dx%d", &cw, &ch) == 2;
@@ -511,15 +541,22 @@ static void row_window_size(void) {
 
 static void row_gpu(void) {
     const char *vals[MAX_GPUS + 1], *names[MAX_GPUS + 1];
-    char idx[MAX_GPUS][4];
     vals[0] = "";
     names[0] = menu_text(UI_MENU_GPU_AUTO);
     for (int i = 0; i < g_gpu_n; i++) {
-        snprintf(idx[i], sizeof idx[i], "%d", i);
-        vals[i + 1] = idx[i];
+        vals[i + 1] = g_gpu_names[i];
         names[i + 1] = g_gpu_names[i];
     }
-    opt_choice_list("NS2_GPU_INDEX", UI_MENU_GPU, vals, names, g_gpu_n + 1, UI_MENU_GPU_DESC);
+    int cur = -1;
+    const char *gn = cfg_get("NS2_GPU_NAME");
+    if (!gn || !*gn) {
+        const char *gi = cfg_get("NS2_GPU_INDEX");
+        if (gi && *gi) {
+            int idx = atoi(gi);
+            if (idx >= 0 && idx < g_gpu_n) cur = idx + 1;
+        }
+    }
+    opt_choice_list("NS2_GPU_NAME", UI_MENU_GPU, vals, names, g_gpu_n + 1, UI_MENU_GPU_DESC, cur);
 }
 
 // The game language: one entry per language TotK ships (a Switch code that names it), each under its own name. The
@@ -528,7 +565,7 @@ static void row_game_lang(void) {
     static const struct { const char *code; UiTextId name; } langs[] = {
         {"en-US", UI_MENU_LANGNAME_EN}, {"ja", UI_MENU_LANGNAME_JA}, {"fr", UI_MENU_LANGNAME_FR},
         {"de", UI_MENU_LANGNAME_DE}, {"it", UI_MENU_LANGNAME_IT}, {"es", UI_MENU_LANGNAME_ES},
-        {"nl", UI_MENU_LANGNAME_NL}, {"ru", UI_MENU_LANGNAME_RU},
+        {"nl", UI_MENU_LANGNAME_NL}, {"pt-BR", UI_MENU_LANGNAME_PT_BR}, {"ru", UI_MENU_LANGNAME_RU},
         {"zh-Hans", UI_MENU_LANGNAME_ZH_HANS}, {"zh-Hant", UI_MENU_LANGNAME_ZH_HANT}, {"ko", UI_MENU_LANGNAME_KO},
     };
     enum { N = sizeof langs / sizeof *langs + 1 };
@@ -540,8 +577,10 @@ static void row_game_lang(void) {
     const char *now = cfg_value("NS2_LANG");
     int cur = *now ? -1 : 0;
     int skip_ru = game_profile_has(GAME_QUIRK_NO_RU);
+    int show_pt_br = game_profile_has(GAME_QUIRK_PT_BR);
     for (int i = 0; i < (int)(sizeof langs / sizeof *langs); i++) {
         if (skip_ru && !strcmp(langs[i].code, "ru")) continue;
+        if (!show_pt_br && !strcmp(langs[i].code, "pt-BR")) continue;
         vals[n] = langs[i].code;
         names[n] = menu_text(langs[i].name);
         if (*now && !strcmp(ui_text_lang(now), ui_text_lang(vals[n]))) cur = n;   // en-GB is English too
@@ -633,6 +672,39 @@ static void row_rumble(void) {
     opt_choice_list("NS2_RUMBLE_STRENGTH", UI_MENU_RUMBLE, vals, names, 4, UI_MENU_RUMBLE_DESC, cur);
 }
 
+// HDR10 output (hdr.h): the engine tone maps the scene for the display's peak itself.
+static void rows_hdr(void) {
+    if (!hdr_supported()) return;
+    opt_group(UI_MENU_HDR_GROUP);
+    static const UiTextId onoff[] = {UI_MENU_OFF, UI_MENU_ON};
+    opt_choice("NS2_HDR", UI_MENU_HDR, onoff, 2, UI_MENU_HDR_DESC,
+               hdr_display() == 0 && !strcmp(cfg_value("NS2_HDR"), "on") ? menu_text(UI_MENU_HDR_NO_DISPLAY) : nullptr);
+    opt_slider("NS2_HDR_PEAK", UI_MENU_HDR_PEAK, 400, 4000, UI_MENU_HDR_PEAK_DESC, 50, "%.0f nits");
+    opt_slider("NS2_HDR_PAPER_WHITE", UI_MENU_HDR_PAPER, 80, 500, UI_MENU_HDR_PAPER_DESC, 5, "%.0f nits");
+    opt_slider("NS2_HDR_UI_BRIGHTNESS", UI_MENU_HDR_UI, 80, 500, UI_MENU_HDR_UI_DESC, 5, "%.0f nits");
+}
+
+// Native stereoscopic 3D (stereo.h), all of it live
+static void rows_stereo(void) {
+    if (!stereo_supported()) return;
+    opt_group(UI_MENU_STEREO_GROUP);
+    static const char *const vals[] = {"off", "sbs", "ou", "leia"};
+    const char *names[] = {menu_text(UI_MENU_OFF), menu_text(UI_MENU_STEREO_SBS), menu_text(UI_MENU_STEREO_OU),
+                           menu_text(UI_MENU_STEREO_LEIA)};
+    const char *note = nullptr;
+    if (stereo_leia_chosen()) {
+        const LeiaState st = leia_state();
+        if (st == LEIA_NO_DISPLAY || leia_flat()) note = menu_text(UI_MENU_STEREO_NO_DISPLAY);
+        else if (st == LEIA_NO_INTEROP) note = menu_text(UI_MENU_STEREO_NO_INTEROP);
+        else if (st == LEIA_NO_RUNTIME || st == LEIA_NO_SERVICE) note = menu_text(UI_MENU_STEREO_NO_RUNTIME);
+    }
+    opt_choice_list("NS2_STEREO", UI_MENU_STEREO, vals, names, 4, UI_MENU_STEREO_DESC, -1, note);
+    opt_slider("NS2_STEREO_DEPTH", UI_MENU_STEREO_DEPTH, 0, 100, UI_MENU_STEREO_DEPTH_DESC, 5, "%.0f");
+    opt_slider("NS2_STEREO_CONVERGENCE", UI_MENU_STEREO_CONV, 25, 400, UI_MENU_STEREO_CONV_DESC, 5, "%.0f %%");
+    opt_slider("NS2_STEREO_UI_DEPTH", UI_MENU_STEREO_UI, -50, 50, UI_MENU_STEREO_UI_DESC, 5, "%.0f");
+    opt_toggle("NS2_STEREO_SWAP", UI_MENU_STEREO_SWAP, UI_MENU_STEREO_SWAP_DESC);
+}
+
 static void tab_display(float scale) {
     opt_begin("##display", scale);
     static const UiTextId mode[] = {UI_MENU_MODE_DOCKED, UI_MENU_MODE_HANDHELD};
@@ -640,49 +712,251 @@ static void tab_display(float scale) {
         res_apply_live();
         cfg_save();
     }
-    opt_toggle("NS2_FULLSCREEN", UI_MENU_FULLSCREEN, UI_MENU_FULLSCREEN_DESC);
+    static const char *const fs_vals[] = {"0", "1", "2"};
+    static const char *const fs_names[] = {"Windowed", "Fullscreen", "Borderless (DWM-Safe)"};
+    opt_choice_list("NS2_FULLSCREEN", UI_MENU_FULLSCREEN, fs_vals, fs_names, 3, UI_MENU_FULLSCREEN_DESC);
     row_window_size();
     static const UiTextId present[] = {UI_MENU_PRESENT_MAILBOX, UI_MENU_PRESENT_VSYNC, UI_MENU_PRESENT_IMMEDIATE};
     opt_choice("NS2_VK_PRESENT", UI_MENU_PRESENT, present, 3, UI_MENU_PRESENT_DESC, present_note());
     row_fps_limit();
     static const UiTextId perf[] = {UI_MENU_PERF_OFF, UI_MENU_PERF_FPS, UI_MENU_PERF_FULL};
     opt_choice("NS2_PERF_OVERLAY", UI_MENU_PERF_OVERLAY, perf, 3, UI_MENU_PERF_OVERLAY_DESC);
+    rows_hdr();
+    rows_stereo();
     rows_color();
     opt_end();
+}
+
+static double g_perf_base_fps = 0.0;
+static double g_perf_fg_out_fps = 0.0;
+static int g_perf_fg_mult_active = 1;
+static uint64_t g_perf_fsr_fg_last = 0;
+static uint64_t g_perf_xefg_last = 0;
+
+static const char *fg_status_note(void) {
+    static char note[128];
+    if (stereo_active()) return strcmp(cfg_value("NS2_FG_MODE"), "off") ? "Off while 3D is on" : nullptr;
+    if (vk_fsr_fg_active()) {
+        const char *fv = vk_fsr_fg_version_str();
+        uint64_t gf = vk_fsr_fg_generated_frames();
+        if (g_perf_fg_mult_active > 1 && g_perf_fg_out_fps > 1.0)
+            snprintf(note, sizeof note, "AMD FSR FG %s · %.0f FPS (2x · %.0f base · %llu gen)",
+                     fv && fv[0] ? fv : "Vulkan", g_perf_fg_out_fps, g_perf_base_fps, (unsigned long long)gf);
+        else
+            snprintf(note, sizeof note, "AMD FSR FG %s · active (2x · %llu gen)",
+                     fv && fv[0] ? fv : "Vulkan", (unsigned long long)gf);
+        return note;
+    }
+    if (vk_xefg_active()) {
+        const char *xv = vk_xefg_version_str();
+        int xm = vk_xefg_active_multiplier();
+        uint64_t xgen = vk_xefg_generated_frames();
+        if (g_perf_fg_mult_active > 1 && g_perf_fg_out_fps > 1.0)
+            snprintf(note, sizeof note, "Intel XeSS-FG%s%s · %.0f FPS (%dx · %.0f base · %llu gen)",
+                     xv && xv[0] ? " v" : "", xv && xv[0] ? xv : "", g_perf_fg_out_fps, xm, g_perf_base_fps,
+                     (unsigned long long)xgen);
+        else
+            snprintf(note, sizeof note, "Intel XeSS-FG%s%s %dx active (%llu gen)",
+                     xv && xv[0] ? " v" : "", xv && xv[0] ? xv : "", xm, (unsigned long long)xgen);
+        return note;
+    }
+    if (vk_dlss_interposing() && (vk_fsr_fg_wanted() || vk_xefg_wanted())) {
+        snprintf(note, sizeof note, "Restart required to switch from Streamline DLSS (or use Optical Flow)");
+        return note;
+    }
+    return nullptr;
+}
+
+static void rows_dlss5(void) {
+#ifdef _WIN32
+    if (!vk_gpu_is_nvidia()) return;
+    opt_group(UI_MENU_DLSS5_GROUP);
+    const DlssNrState st = vk_dlssnr_state();
+    const bool sr = vk_fsr4_wanted() ? vk_fsr4_available() : vk_xess_wanted() ? vk_xess_available() : vk_dlss_available();
+    const bool on = !strcmp(cfg_value("NS2_DLSS5"), "on");
+    if (st == DLSSNR_NO_FILE) opt_disable_next(UI_MENU_DLSS5_NO_FILE);
+    else if (st == DLSSNR_NO_GPU) opt_disable_next(UI_MENU_DLSS5_NO_GPU);
+    static const UiTextId onoff[] = {UI_MENU_OFF, UI_MENU_ON};
+    opt_choice("NS2_DLSS5", UI_MENU_DLSS5, onoff, 2, UI_MENU_DLSS5_DESC,
+               st == DLSSNR_FAILED ? menu_text(UI_MENU_DLSS5_FAILED) : on && !sr ? menu_text(UI_MENU_DLSS5_NO_SR) : nullptr);
+    if (!on || st == DLSSNR_NO_FILE || st == DLSSNR_NO_GPU) return;
+    static const char *const sv[] = {"default", "natural", "cinematic"}, *const sn[] = {"Default", "Natural", "Cinematic"};
+    opt_choice_list("NS2_DLSS5_STYLE", UI_MENU_DLSS5_STYLE, sv, sn, 3, UI_MENU_DLSS5_STYLE_DESC);
+    static const char *const pv[] = {"auto", "1", "2", "3"}, *const pn[] = {"Auto", "1", "2", "3"};
+    opt_choice_list("NS2_DLSS5_PRESET", UI_MENU_DLSS5_PRESET, pv, pn, 4, UI_MENU_DLSS5_PRESET_DESC);
+    opt_slider("NS2_DLSS5_INTENSITY", UI_MENU_DLSS5_INTENSITY, 0, 200, UI_MENU_DLSS5_INTENSITY_DESC, 5, "%.0f %%");
+    opt_slider("NS2_DLSS5_STRUCTURE", UI_MENU_DLSS5_STRUCTURE, 0, 200, UI_MENU_DLSS5_STRUCTURE_DESC, 5, "%.0f %%");
+    opt_slider("NS2_DLSS5_TONE", UI_MENU_DLSS5_TONE, 0, 200, UI_MENU_DLSS5_TONE_DESC, 5, "%.0f %%");
+#endif
 }
 
 static void tab_graphics(float scale) {
     opt_begin("##graphics", scale);
     {
-        static const char *const vals[] = {"original", "720", "900", "1080", "1440", "2160"};
-        const char *names[] = {menu_text(UI_MENU_RESOLUTION_ORIGINAL), "720p", "900p", "1080p", "1440p", "2160p (4K)"};
-        opt_choice_list("NS2_RESOLUTION", UI_MENU_RESOLUTION, vals, names, 6, UI_MENU_RESOLUTION_DESC);
+        static const char *const vals[] = {"original", "720", "900", "1080", "1440", "2160", "3456", "4320"};
+        const char *names[] = {menu_text(UI_MENU_RESOLUTION_ORIGINAL), "720p", "900p", "1080p", "1440p", "2160p (4K)",
+                               "3456p (6K)", "4320p (8K)"};
+        int n = game_profile_has(GAME_QUIRK_UE5_CVAR_RES) ? 8 : 6;   // the other engines' hooks end at 2160 lines
+        opt_choice_list("NS2_RESOLUTION", UI_MENU_RESOLUTION, vals, names, n, UI_MENU_RESOLUTION_DESC);
+    }
+    {
+        static const char *const asp_vals[] = {"fit", "auto", "window", "16:9", "21:9", "32:9", "16:10", "stretch"};
+        static const char *const asp_names[] = {"16:9 (Fit)", "Auto (Display)", "Window", "16:9", "21:9 Ultrawide",
+                                                "32:9 Super Ultrawide", "16:10", "Stretch"};
+        opt_choice_list("NS2_ASPECT", UI_MENU_ASPECT, asp_vals, asp_names, 8, UI_MENU_ASPECT_DESC);
+    }
+    {
+        static const char *const hud_vals[] = {"16:9", "edges"};
+        static const char *const hud_names[] = {"16:9 area", "Screen edges"};
+        opt_choice_list("NS2_HUD_POSITION", UI_MENU_HUD_POSITION, hud_vals, hud_names, 2, UI_MENU_HUD_POSITION_DESC);
+    }
+    {
+        static const char *const rs_vals[] = {"game", "33", "50", "58", "67", "75", "85", "100", "125", "150"};
+        static const char *const rs_names[] = {"Game Default", "33% (Ultra Perf)", "50% (Performance)", "58% (Balanced)",
+                                               "67% (Quality)", "75% (Ultra Quality)", "85%", "100% (Native)", "125% (SSAA)", "150% (SSAA)"};
+        opt_choice_list("NS2_RENDER_SCALE", UI_MENU_RENDER_SCALE, rs_vals, rs_names, 10, UI_MENU_RENDER_SCALE_DESC);
     }
     {
         static const char *const vals[] = {"game", "2", "4", "8", "16"};
         const char *names[] = {menu_text(UI_MENU_ANISO_GAME), "2x", "4x", "8x", "16x"};
         opt_choice_list("NS2_ANISO", UI_MENU_ANISO, vals, names, 5, UI_MENU_ANISO_DESC);
     }
-    opt_toggle("NS2_SMAA", UI_MENU_SMAA, UI_MENU_SMAA_DESC);
     {
-        static const char *const up_vals[] = {"fsr", "bilinear", "off"};
-        static const char *const up_names[] = {"AMD FSR 1.0", "Bilinear", "Off"};
-        opt_choice_list("NS2_UPSCALER", UI_MENU_UPSCALER, up_vals, up_names, 3, UI_MENU_UPSCALER_DESC);
-        if (!strcmp(cfg_value("NS2_UPSCALER"), "fsr"))
+        const char *u = cfg_value("NS2_UPSCALER");
+#ifdef _WIN32
+        bool show_dlss = vk_gpu_is_nvidia() || !strcmp(u, "dlss");
+        bool show_xess = true;
+#else
+        bool show_dlss = !strcmp(u, "dlss");
+        bool show_xess = !strcmp(u, "xess");
+#endif
+        const char *up_vals[10], *up_names[10];
+        int up_n = 0;
+        up_vals[up_n] = "fsr";      up_names[up_n++] = "AMD FSR 1.0";
+        up_vals[up_n] = "fsr4";     up_names[up_n++] = "AMD FSR 4 (4.1.2)";
+        up_vals[up_n] = "fsr3";     up_names[up_n++] = "AMD FSR 3.1";
+        if (show_dlss) {
+            up_vals[up_n] = "dlss"; up_names[up_n++] = "NVIDIA DLSS (Streamline)";
+        }
+        if (show_xess) {
+            up_vals[up_n] = "xess"; up_names[up_n++] = "Intel XeSS 2";
+        }
+        up_vals[up_n] = "nis";      up_names[up_n++] = "NVIDIA NIS";
+        up_vals[up_n] = "mako";     up_names[up_n++] = "MAKO Scaler";
+        up_vals[up_n] = "bilinear"; up_names[up_n++] = "Bilinear";
+        up_vals[up_n] = "off";      up_names[up_n++] = "Off";
+        opt_choice_list("NS2_UPSCALER", UI_MENU_UPSCALER, up_vals, up_names, up_n, UI_MENU_UPSCALER_DESC);
+        bool is_temporal = !strcmp(u, "dlss") || !strcmp(u, "fsr4") || !strcmp(u, "fsr3") || !strcmp(u, "xess");
+        if (is_temporal) {
+            static const char *const dp_vals[] = {"native", "ultra_quality", "quality", "balanced", "performance", "ultra_performance"};
+            static const char *const dp_names[] = {"Native AA / DLAA (100%)", "Ultra Quality (77%)", "Quality (67%)",
+                                                   "Balanced (58%)", "Performance (50%)", "Ultra Performance (33%)"};
+            opt_choice_list("NS2_UPSCALER_PRESET", UI_MENU_UPSCALE_PRESET, dp_vals, dp_names, 6, UI_MENU_UPSCALE_PRESET_DESC);
+        }
+        if (!strcmp(u, "dlss")) {
+            static const char *const dm_vals[] = {"auto", "transformer2", "transformer", "cnn"};
+            static const char *const dm_names[] = {"Auto", "Transformer 2 (DLSS 4.5 M/L)", "Transformer (DLSS 4 K)", "CNN (Preset F)"};
+            opt_choice_list("NS2_DLSS_MODEL", UI_MENU_DLSS_MODEL, dm_vals, dm_names, 4, UI_MENU_DLSS_MODEL_DESC);
+        } else if (!strcmp(u, "fsr4")) {
+            static const char *const fm_vals[] = {"auto", "lite"};
+            static const char *const fm_names[] = {"Auto (GPU Optimal)", "INT8 Lite (Handheld / Fast)"};
+            opt_choice_list("NS2_FSR4_MODEL", UI_MENU_FSR4_MODEL, fm_vals, fm_names, 2, UI_MENU_FSR4_MODEL_DESC);
+        }
+        if (!strcmp(u, "fsr4") || !strcmp(u, "fsr3") || !strcmp(u, "fsr") || !strcmp(u, "nis") || !strcmp(u, "mako")) {
             opt_slider("NS2_SHARPNESS", UI_MENU_SHARPNESS, 0, 100, UI_MENU_SHARPNESS_DESC, 5, "%.0f %%");
-    }
-    {
-        static const char *const fg_vals[] = {"off", "msm_fg", "fsr3_fg", "xefg"};
-        static const char *const fg_names[] = {"Off", "Nodix SMFG", "AMD FSR 3 FG", "Intel XeFG"};
-        opt_choice_list("NS2_FG_MODE", UI_MENU_FG_MODE, fg_vals, fg_names, 4, UI_MENU_FG_MODE_DESC);
-        if (strcmp(cfg_value("NS2_FG_MODE"), "off") != 0) {
-            static const char *const mult_vals[] = {"2x", "3x", "4x"};
-            opt_choice_list("NS2_FG_MULT", UI_MENU_FG_MULT, mult_vals, mult_vals, 3, UI_MENU_FG_MULT_DESC);
-            static const char *const ll_vals[] = {"auto", "boost", "on", "off"};
-            static const char *const ll_names[] = {"Automatic", "On + Boost", "On", "Off"};
-            opt_choice_list("NS2_LOW_LATENCY", UI_MENU_LOW_LATENCY, ll_vals, ll_names, 4, UI_MENU_LOW_LATENCY_DESC);
         }
     }
+    {
+        const char *cur_fg = cfg_value("NS2_FG_MODE");
+#ifdef _WIN32
+        bool show_dlss_fg = vk_gpu_is_rtx40_plus() || vk_dlssg_available() || !strcmp(cur_fg, "dlss_fg");
+        bool show_fsr_fg = true;
+        bool show_xefg = true;
+#else
+        bool show_dlss_fg = !strcmp(cur_fg, "dlss_fg");
+        bool show_fsr_fg = vk_fsr_fg_available() || !strcmp(cur_fg, "fsr3_fg");
+        bool show_xefg = vk_xefg_available() || !strcmp(cur_fg, "xefg");
+#endif
+        const char *fg_vals[5], *fg_names[5];
+        int fg_n = 0;
+        fg_vals[fg_n] = "off";          fg_names[fg_n++] = "Off";
+        if (show_dlss_fg) {
+            fg_vals[fg_n] = "dlss_fg";  fg_names[fg_n++] = "NVIDIA DLSS FG (Streamline)";
+        }
+        if (show_fsr_fg) {
+            fg_vals[fg_n] = "fsr3_fg";  fg_names[fg_n++] = "AMD FSR FG (4.0/3.1 Vulkan)";
+        }
+        if (show_xefg) {
+            fg_vals[fg_n] = "xefg";     fg_names[fg_n++] = "Intel XeSS-FG (DX12 Interop)";
+        }
+        fg_vals[fg_n] = "optical_flow"; fg_names[fg_n++] = "Optical Flow (GPU)";
+        int cur_idx = 0;
+        if (cur_fg && strcmp(cur_fg, "off") != 0) {
+            bool matched = false;
+            for (int i = 1; i < fg_n; i++) {
+                if (!strcmp(cur_fg, fg_vals[i])) { cur_idx = i; matched = true; break; }
+            }
+            if (!matched) {
+                if (!strcmp(cur_fg, "fsr4_fg") || !strcmp(cur_fg, "fsr_fg")) {
+                    for (int i = 1; i < fg_n; i++)
+                        if (!strcmp(fg_vals[i], "fsr3_fg")) { cur_idx = i; matched = true; break; }
+                } else if (!strcmp(cur_fg, "xess_fg")) {
+                    for (int i = 1; i < fg_n; i++)
+                        if (!strcmp(fg_vals[i], "xefg")) { cur_idx = i; matched = true; break; }
+                }
+                if (!matched) cur_idx = fg_n - 1;
+            }
+        }
+        opt_choice_list("NS2_FG_MODE", UI_MENU_FG_MODE, fg_vals, fg_names, fg_n, UI_MENU_FG_MODE_DESC, cur_idx,
+                        fg_status_note());
+        cur_fg = cfg_value("NS2_FG_MODE");
+        if (cur_idx > 0) {
+            bool is_dlss_fg = !strcmp(fg_vals[cur_idx], "dlss_fg");
+            bool is_fsr_fg = !strcmp(fg_vals[cur_idx], "fsr3_fg");
+            bool is_xefg = !strcmp(fg_vals[cur_idx], "xefg");
+            if (!is_fsr_fg && !vk_fsr_fg_active()) {
+                if (is_dlss_fg && (vk_gpu_is_rtx50() || vk_dlssg_max_mult() >= 6)) {
+                    static const char *const mult_vals[] = {"2x", "3x", "4x", "6x"};
+                    static const char *const mult_names[] = {"2x (2x FPS)", "3x (3x FPS)", "4x (4x FPS)", "6x (RTX 50 MFG)"};
+                    opt_choice_list("NS2_FG_MULT", UI_MENU_FG_MULT, mult_vals, mult_names, 4, UI_MENU_FG_MULT_DESC);
+                } else {
+                    static const char *const mult_vals[] = {"2x", "3x", "4x"};
+                    static const char *const mult_names[] = {"2x (2x FPS)", "3x (3x FPS)", "4x (4x FPS)"};
+                    opt_choice_list("NS2_FG_MULT", UI_MENU_FG_MULT, mult_vals, mult_names, 3, UI_MENU_FG_MULT_DESC);
+                }
+            }
+            if (!is_dlss_fg && !is_fsr_fg && !is_xefg)
+                opt_slider("NS2_FG_FLOW", UI_MENU_FG_FLOW, 10, 100, UI_MENU_FG_FLOW_DESC, 5, "%.0f %%");
+        }
+        if (vk_has_reflex()) {
+            const bool fg_forces_reflex = !strcmp(cur_fg, "dlss_fg") && !strcmp(cfg_value("NS2_REFLEX"), "off");
+            static const char *const ref_vals[] = {"off", "on", "boost"};
+            static const char *const ref_names[] = {"Off", "On", "On + Boost"};
+            opt_choice_list("NS2_REFLEX", UI_MENU_REFLEX, ref_vals, ref_names, 3, UI_MENU_REFLEX_DESC,
+                            fg_forces_reflex ? 1 : -1,
+                            fg_forces_reflex ? "auto-engaged with DLSS Frame Gen" : nullptr);
+        }
+        if (vk_has_amd_antilag()) {
+            static const char *const al_vals[] = {"off", "on"};
+            static const char *const al_names[] = {"Off", "On"};
+            opt_choice_list("NS2_ANTILAG2", UI_MENU_ANTILAG2, al_vals, al_names, 2, UI_MENU_ANTILAG2_DESC);
+        }
+        if (vk_xell_available() || vk_gpu_is_intel() || !strcmp(cur_fg, "xefg") || !strcmp(cur_fg, "xess_fg")) {
+            const bool fg_forces_xell = (!strcmp(cur_fg, "xefg") || !strcmp(cur_fg, "xess_fg")) && !strcmp(cfg_value("NS2_XELL"), "off");
+            static const char *const xl_vals[] = {"off", "on"};
+            static const char *const xl_names[] = {"Off", "On"};
+            opt_choice_list("NS2_XELL", UI_MENU_XELL, xl_vals, xl_names, 2, UI_MENU_XELL_DESC,
+                            fg_forces_xell ? 1 : -1,
+                            fg_forces_xell ? "auto-engaged with Intel XeSS Frame Gen" : nullptr);
+        }
+    }
+    opt_toggle("NS2_FRAMEWARP", UI_MENU_FRAMEWARP, UI_MENU_FRAMEWARP_DESC);
+    if (cfg_bool("NS2_FRAMEWARP")) {
+        static const char *const fw_vals[] = {"auto", "rstick", "steer", "demo"};
+        static const char *const fw_names[] = {"Auto", "Camera stick", "Left stick", "Demo sweep"};
+        opt_choice_list("NS2_FRAMEWARP_MODE", UI_MENU_FRAMEWARP_MODE, fw_vals, fw_names, 4, UI_MENU_FRAMEWARP_MODE_DESC);
+    }
+    rows_dlss5();
     opt_end();
 }
 
@@ -711,9 +985,16 @@ static void tab_controls(float scale) {
     static const UiTextId layout[] = {UI_MENU_PAD_LAYOUT_AUTO, UI_MENU_PAD_LAYOUT_NINTENDO, UI_MENU_PAD_LAYOUT_XBOX,
                                       UI_MENU_PAD_LAYOUT_XBOX_PROMPTS};
     opt_choice("NS2_PAD_LAYOUT", UI_MENU_PAD_LAYOUT, layout, 4, UI_MENU_PAD_LAYOUT_DESC, pad_layout_note());
+    static const UiTextId backend[] = {UI_MENU_PAD_BACKEND_AUTO, UI_MENU_PAD_BACKEND_XINPUT, UI_MENU_PAD_BACKEND_ALL};
+    opt_choice("NS2_PAD_BACKEND", UI_MENU_PAD_BACKEND, backend, 3, UI_MENU_PAD_BACKEND_DESC);
     row_rumble();
     opt_toggle("NS2_MOTION", UI_MENU_MOTION, UI_MENU_MOTION_DESC);
     opt_slider("NS2_STICK_DEADZONE", UI_MENU_STICK_DEADZONE, 0, 50, UI_MENU_STICK_DEADZONE_DESC, 1, "%.0f %%");
+    opt_toggle("NS2_DUALSENSE", UI_MENU_DUALSENSE, UI_MENU_DUALSENSE_DESC);
+    if (cfg_bool("NS2_DUALSENSE")) {
+        opt_toggle("NS2_DUALSENSE_HAPTICS", UI_MENU_DUALSENSE_HAPTICS, UI_MENU_DUALSENSE_HAPTICS_DESC);
+        opt_toggle("NS2_DUALSENSE_TRIGGERS", UI_MENU_DUALSENSE_TRIGGERS, UI_MENU_DUALSENSE_TRIGGERS_DESC);
+    }
     binds_rows(scale);
     opt_end();
     binds_after_page();
@@ -760,10 +1041,8 @@ static void row_menu_theme(void) {
     if (!strcmp(now, "light")) cur = 1;
     else if (!strcmp(now, "dark") && n > 2) cur = 2;
     else if (!*now || !strcmp(now, def)) cur = 0;
-    UiTextId desc = is_sf ? UI_MENU_THEME_DESC_STARFOX
-                  : is_sb ? UI_MENU_THEME_DESC_STORYBOOK
-                          : UI_MENU_THEME_DESC;
-    opt_choice_list("NS2_MENU_THEME", UI_MENU_THEME, vals, names, n, desc, cur);
+    opt_choice_list("NS2_MENU_THEME", UI_MENU_THEME, vals, names, n,
+                    is_sf ? UI_MENU_THEME_DESC_STARFOX : (is_sb ? UI_MENU_THEME_DESC_STORYBOOK : UI_MENU_THEME_DESC), cur);
 }
 
 static void tab_system(float scale) {
@@ -1093,6 +1372,81 @@ static void draw_open_storybook(ImDrawList *dl, ImVec2 c, float w, float h, floa
     dl->AddTriangleFilled(rib[1], rib[2], rib[3], IM_COL32(198, 48, 40, 235));
 }
 
+static void draw_arwing_vector(ImDrawList *dl, ImVec2 c, float s) {
+    auto P = [&](float x, float y) { return ImVec2(c.x + x * s, c.y + y * s); };
+    dl->AddCircleFilled(P(0.0f, 0.42f), 0.24f * s, IM_COL32(0, 229, 160, 42), 20);
+    dl->AddTriangleFilled(P(-0.07f, 0.34f), P(0.07f, 0.34f), P(0.0f, 0.68f), IM_COL32(0, 229, 160, 210));
+    dl->AddTriangleFilled(P(-0.04f, 0.36f), P(0.04f, 0.36f), P(0.0f, 0.56f), IM_COL32(210, 255, 240, 240));
+    for (int side = -1; side <= 1; side += 2) {
+        float sg = (float)side;
+        ImU32 wing_col = side < 0 ? IM_COL32(216, 230, 246, 250) : IM_COL32(176, 196, 220, 250);
+        ImU32 blue_col = side < 0 ? IM_COL32(34, 126, 242, 250) : IM_COL32(22, 96, 206, 250);
+        ImVec2 wq[4] = {P(sg * 0.14f, -0.09f), P(sg * 0.86f, 0.31f), P(sg * 0.72f, 0.38f), P(sg * 0.16f, 0.18f)};
+        dl->AddQuadFilled(wq[0], wq[1], wq[2], wq[3], wing_col);
+        ImVec2 bq[4] = {P(sg * 0.26f, 0.00f), P(sg * 0.73f, 0.27f), P(sg * 0.62f, 0.32f), P(sg * 0.24f, 0.13f)};
+        dl->AddQuadFilled(bq[0], bq[1], bq[2], bq[3], blue_col);
+        ImVec2 fq[4] = {P(sg * 0.16f, 0.06f), P(sg * 0.42f, 0.46f), P(sg * 0.32f, 0.49f), P(sg * 0.14f, 0.25f)};
+        dl->AddQuadFilled(fq[0], fq[1], fq[2], fq[3], side < 0 ? IM_COL32(158, 178, 206, 245) : IM_COL32(124, 146, 176, 245));
+    }
+    dl->AddQuadFilled(P(0.0f, -0.78f), P(-0.17f, 0.14f), P(-0.12f, 0.34f), P(0.0f, 0.37f), IM_COL32(238, 246, 255, 255));
+    dl->AddQuadFilled(P(0.0f, -0.78f), P(0.17f, 0.14f), P(0.12f, 0.34f), P(0.0f, 0.37f), IM_COL32(174, 194, 218, 255));
+    dl->AddQuadFilled(P(0.0f, -0.52f), P(-0.08f, -0.26f), P(0.0f, -0.32f), P(0.08f, -0.26f), IM_COL32(255, 200, 69, 255));
+    dl->AddQuadFilled(P(0.0f, -0.24f), P(-0.07f, 0.02f), P(0.0f, 0.17f), P(0.07f, 0.02f), IM_COL32(8, 36, 56, 255));
+    dl->AddTriangleFilled(P(0.0f, -0.20f), P(-0.05f, 0.02f), P(0.01f, 0.12f), IM_COL32(0, 229, 160, 220));
+}
+
+static void draw_hex_ring(ImDrawList *dl, ImVec2 c, float r, float rot, ImU32 col, float thick) {
+    ImVec2 pts[6];
+    for (int i = 0; i < 6; i++) {
+        float a = rot + (float)i * 1.04719755f;
+        pts[i] = ImVec2(c.x + cosf(a) * r, c.y + sinf(a) * r);
+    }
+    dl->AddPolyline(pts, 6, col, ImDrawFlags_Closed, thick);
+}
+
+static void draw_starfox_motif(ImDrawList *dl, ImVec2 o, float W, float H, float head_h, float foot_h,
+                               float side_w, float gap_left, float gap_right, float tabs_bottom,
+                               float pills_top, float pills_right, float scale) {
+    float body_y = o.y + head_h, body_h = H - head_h - foot_h;
+    dl->PushClipRect(o, ImVec2(o.x + W, o.y + head_h), true);
+    dl->AddLine(ImVec2(o.x, o.y + head_h - 1.5f * scale), ImVec2(o.x + W, o.y + head_h - 1.5f * scale),
+                IM_COL32(0, 229, 160, 145), 2.0f * scale);
+    float gap_w = gap_right - gap_left;
+    if (gap_w >= 88 * scale) {
+        float gx = (gap_left + gap_right) * 0.5f, gy = o.y + head_h * 0.5f;
+        float span = fminf(gap_w * 0.34f, 68 * scale);
+        dl->AddLine(ImVec2(gx - span, gy), ImVec2(gx - 14 * scale, gy), IM_COL32(0, 229, 160, 65), 1.4f * scale);
+        dl->AddLine(ImVec2(gx + 14 * scale, gy), ImVec2(gx + span, gy), IM_COL32(0, 229, 160, 65), 1.4f * scale);
+        draw_hex_ring(dl, ImVec2(gx, gy), 9.0f * scale, 0.5235988f, IM_COL32(0, 229, 160, 145), 1.4f * scale);
+        dl->AddCircleFilled(ImVec2(gx, gy), 2.4f * scale, IM_COL32(255, 200, 69, 210), 12);
+    }
+    dl->PopClipRect();
+    dl->PushClipRect(ImVec2(o.x, body_y), ImVec2(o.x + side_w, body_y + body_h), true);
+    float free_h = pills_top - tabs_bottom;
+    if (free_h >= 110 * scale) {
+        float cx = o.x + side_w * 0.5f, cy = tabs_bottom + free_h * 0.52f;
+        float k = fminf(1.0f, free_h / (136.0f * scale));
+        dl->AddCircleFilled(ImVec2(cx, cy), 52 * scale * k, IM_COL32(0, 229, 160, 16), 32);
+        dl->AddCircleFilled(ImVec2(cx, cy), 32 * scale * k, IM_COL32(34, 126, 242, 20), 28);
+        dl->AddCircle(ImVec2(cx, cy), 46 * scale * k, IM_COL32(0, 229, 160, 90), 36, 1.3f * scale * k);
+        draw_hex_ring(dl, ImVec2(cx, cy), 38 * scale * k, 0.5235988f, IM_COL32(74, 247, 194, 150), 1.5f * scale * k);
+        draw_hex_ring(dl, ImVec2(cx, cy), 31 * scale * k, 0.0f, IM_COL32(255, 200, 69, 95), 1.1f * scale * k);
+        draw_arwing_vector(dl, ImVec2(cx, cy + 2 * scale * k), 44 * scale * k);
+    } else {
+        float avail_w = (o.x + side_w - 16 * scale) - (pills_right + 14 * scale);
+        float avail_h = (body_y + body_h - 10 * scale) - (tabs_bottom + 4 * scale);
+        if (avail_w >= 54 * scale && avail_h >= 40 * scale) {
+            float k = fminf(0.56f, fminf(avail_w / (104.0f * scale), avail_h / (80.0f * scale)));
+            float cx = pills_right + 14 * scale + avail_w * 0.56f;
+            float cy = (tabs_bottom + 4 * scale + body_y + body_h - 10 * scale) * 0.5f;
+            dl->AddCircleFilled(ImVec2(cx, cy), 42 * scale * k, IM_COL32(0, 229, 160, 18), 28);
+            draw_hex_ring(dl, ImVec2(cx, cy), 36 * scale * k, 0.5235988f, IM_COL32(74, 247, 194, 150), 1.4f * scale * k);
+            draw_arwing_vector(dl, ImVec2(cx, cy + 2 * scale * k), 42 * scale * k);
+        }
+    }
+    dl->PopClipRect();
+}
+
 static void draw_storybook_motif(ImDrawList *dl, ImVec2 o, float W, float H, float head_h, float foot_h,
                                  float side_w, float gap_left, float gap_right, float tabs_bottom,
                                  float pills_top, float pills_right, float scale) {
@@ -1148,87 +1502,6 @@ static void draw_storybook_motif(ImDrawList *dl, ImVec2 o, float W, float H, flo
                         IM_COL32(255, 224, 88, 215), IM_COL32(168, 114, 24, 180), 1.0f * scale * k);
             draw_star_5(dl, ImVec2(cx + 32 * scale * k, cy - 16 * scale * k), 6.5f * scale * k, 3.0f * scale * k,
                         IM_COL32(255, 224, 88, 215), IM_COL32(168, 114, 24, 180), 1.0f * scale * k);
-        }
-    }
-    dl->PopClipRect();
-}
-
-static void draw_arwing_vector(ImDrawList *dl, ImVec2 c, float s) {
-    auto P = [&](float x, float y) { return ImVec2(c.x + x * s, c.y + y * s); };
-    // Thruster glow
-    dl->AddCircleFilled(P(0.0f, 0.42f), 0.24f * s, IM_COL32(0, 229, 160, 42), 20);
-    dl->AddTriangleFilled(P(-0.07f, 0.34f), P(0.07f, 0.34f), P(0.0f, 0.68f), IM_COL32(0, 229, 160, 210));
-    dl->AddTriangleFilled(P(-0.04f, 0.36f), P(0.04f, 0.36f), P(0.0f, 0.56f), IM_COL32(210, 255, 240, 240));
-    // Swept wings + cobalt G-Diffuser stripes + inner laser pods
-    for (int side = -1; side <= 1; side += 2) {
-        float sg = (float)side;
-        ImU32 wing_col = side < 0 ? IM_COL32(216, 230, 246, 250) : IM_COL32(176, 196, 220, 250);
-        ImU32 blue_col = side < 0 ? IM_COL32(34, 126, 242, 250) : IM_COL32(22, 96, 206, 250);
-        ImVec2 wq[4] = {P(sg * 0.14f, -0.09f), P(sg * 0.86f, 0.31f), P(sg * 0.72f, 0.38f), P(sg * 0.16f, 0.18f)};
-        dl->AddQuadFilled(wq[0], wq[1], wq[2], wq[3], wing_col);
-        ImVec2 bq[4] = {P(sg * 0.26f, 0.00f), P(sg * 0.73f, 0.27f), P(sg * 0.62f, 0.32f), P(sg * 0.24f, 0.13f)};
-        dl->AddQuadFilled(bq[0], bq[1], bq[2], bq[3], blue_col);
-        ImVec2 fq[4] = {P(sg * 0.16f, 0.06f), P(sg * 0.42f, 0.46f), P(sg * 0.32f, 0.49f), P(sg * 0.14f, 0.25f)};
-        dl->AddQuadFilled(fq[0], fq[1], fq[2], fq[3], side < 0 ? IM_COL32(158, 178, 206, 245) : IM_COL32(124, 146, 176, 245));
-    }
-    // Central fuselage facets + gold nose chevron + emerald cockpit
-    dl->AddQuadFilled(P(0.0f, -0.78f), P(-0.17f, 0.14f), P(-0.12f, 0.34f), P(0.0f, 0.37f), IM_COL32(238, 246, 255, 255));
-    dl->AddQuadFilled(P(0.0f, -0.78f), P(0.17f, 0.14f), P(0.12f, 0.34f), P(0.0f, 0.37f), IM_COL32(174, 194, 218, 255));
-    dl->AddQuadFilled(P(0.0f, -0.52f), P(-0.08f, -0.26f), P(0.0f, -0.32f), P(0.08f, -0.26f), IM_COL32(255, 200, 69, 255));
-    dl->AddQuadFilled(P(0.0f, -0.24f), P(-0.07f, 0.02f), P(0.0f, 0.17f), P(0.07f, 0.02f), IM_COL32(8, 36, 56, 255));
-    dl->AddTriangleFilled(P(0.0f, -0.20f), P(-0.05f, 0.02f), P(0.01f, 0.12f), IM_COL32(0, 229, 160, 220));
-}
-
-static void draw_hex_ring(ImDrawList *dl, ImVec2 c, float r, float rot, ImU32 col, float thick) {
-    ImVec2 pts[6];
-    for (int i = 0; i < 6; i++) {
-        float a = rot + (float)i * 1.04719755f;
-        pts[i] = ImVec2(c.x + cosf(a) * r, c.y + sinf(a) * r);
-    }
-    dl->AddPolyline(pts, 6, col, ImDrawFlags_Closed, thick);
-}
-
-static void draw_starfox_motif(ImDrawList *dl, ImVec2 o, float W, float H, float head_h, float foot_h,
-                               float side_w, float gap_left, float gap_right, float tabs_bottom,
-                               float pills_top, float pills_right, float scale) {
-    float body_y = o.y + head_h, body_h = H - head_h - foot_h;
-    // 1. Header bar: glowing emerald HUD trim line + subtle targeting reticle ticks inside open gap
-    dl->PushClipRect(o, ImVec2(o.x + W, o.y + head_h), true);
-    dl->AddLine(ImVec2(o.x, o.y + head_h - 1.5f * scale), ImVec2(o.x + W, o.y + head_h - 1.5f * scale),
-                IM_COL32(0, 229, 160, 145), 2.0f * scale);
-    float gap_w = gap_right - gap_left;
-    if (gap_w >= 88 * scale) {
-        float gx = (gap_left + gap_right) * 0.5f, gy = o.y + head_h * 0.5f;
-        float span = fminf(gap_w * 0.34f, 68 * scale);
-        dl->AddLine(ImVec2(gx - span, gy), ImVec2(gx - 14 * scale, gy), IM_COL32(0, 229, 160, 65), 1.4f * scale);
-        dl->AddLine(ImVec2(gx + 14 * scale, gy), ImVec2(gx + span, gy), IM_COL32(0, 229, 160, 65), 1.4f * scale);
-        draw_hex_ring(dl, ImVec2(gx, gy), 9.0f * scale, 0.5235988f, IM_COL32(0, 229, 160, 145), 1.4f * scale);
-        dl->AddCircleFilled(ImVec2(gx, gy), 2.4f * scale, IM_COL32(255, 200, 69, 210), 12);
-    }
-    dl->PopClipRect();
-
-    // 2. Sidebar tactical emblem: hexagonal lock-on reticle + swept Arwing crest
-    dl->PushClipRect(ImVec2(o.x, body_y), ImVec2(o.x + side_w, body_y + body_h), true);
-    float free_h = pills_top - tabs_bottom;
-    if (free_h >= 110 * scale) {
-        float cx = o.x + side_w * 0.5f, cy = tabs_bottom + free_h * 0.52f;
-        float k = fminf(1.0f, free_h / (136.0f * scale));
-        dl->AddCircleFilled(ImVec2(cx, cy), 52 * scale * k, IM_COL32(0, 229, 160, 16), 32);
-        dl->AddCircleFilled(ImVec2(cx, cy), 32 * scale * k, IM_COL32(34, 126, 242, 20), 28);
-        dl->AddCircle(ImVec2(cx, cy), 46 * scale * k, IM_COL32(0, 229, 160, 90), 36, 1.3f * scale * k);
-        draw_hex_ring(dl, ImVec2(cx, cy), 38 * scale * k, 0.5235988f, IM_COL32(74, 247, 194, 150), 1.5f * scale * k);
-        draw_hex_ring(dl, ImVec2(cx, cy), 31 * scale * k, 0.0f, IM_COL32(255, 200, 69, 95), 1.1f * scale * k);
-        draw_arwing_vector(dl, ImVec2(cx, cy + 2 * scale * k), 44 * scale * k);
-    } else {
-        float avail_w = (o.x + side_w - 16 * scale) - (pills_right + 14 * scale);
-        float avail_h = (body_y + body_h - 10 * scale) - (tabs_bottom + 4 * scale);
-        if (avail_w >= 54 * scale && avail_h >= 40 * scale) {
-            float k = fminf(0.56f, fminf(avail_w / (104.0f * scale), avail_h / (80.0f * scale)));
-            float cx = pills_right + 14 * scale + avail_w * 0.56f;
-            float cy = (tabs_bottom + 4 * scale + body_y + body_h - 10 * scale) * 0.5f;
-            dl->AddCircleFilled(ImVec2(cx, cy), 42 * scale * k, IM_COL32(0, 229, 160, 18), 28);
-            draw_hex_ring(dl, ImVec2(cx, cy), 36 * scale * k, 0.5235988f, IM_COL32(74, 247, 194, 150), 1.4f * scale * k);
-            draw_arwing_vector(dl, ImVec2(cx, cy + 2 * scale * k), 42 * scale * k);
         }
     }
     dl->PopClipRect();
@@ -1401,7 +1674,9 @@ static std::atomic<int> g_perf_save;     // F10 changed the mode: dkb.ini is wri
 static uint64_t g_perf_last_ns, g_perf_win_ns, g_perf_max_ns;
 static int g_perf_frames;
 static char g_perf_text[96];
-static char g_perf_fps_num[32];
+static char g_perf_fps_num[64];
+static char g_perf_fg_tag[64];
+static double g_perf_out_fps;
 static char g_perf_ms_num[32];
 static uint32_t g_dt_ring[1000];
 static int g_dt_count = 0;
@@ -1450,6 +1725,13 @@ static void perf_tick(uint64_t now, const MenuTarget *t) {
         if (m != g_perf_mode) {
             g_perf_last_ns = 0, g_perf_text[0] = 0;
             g_perf_fps_num[0] = 0;
+            g_perf_fg_tag[0] = 0;
+            g_perf_out_fps = 0.0;
+            g_perf_base_fps = 0.0;
+            g_perf_fg_out_fps = 0.0;
+            g_perf_fg_mult_active = 1;
+            g_perf_fsr_fg_last = vk_fsr_fg_generated_frames();
+            g_perf_xefg_last = vk_xefg_generated_frames();
             g_perf_1pct_num[0] = 0;
             g_perf_01pct_num[0] = 0;
             if (m == 2) perf_gpu_once(t);
@@ -1457,11 +1739,15 @@ static void perf_tick(uint64_t now, const MenuTarget *t) {
         }
         g_perf_mode = m;
     }
-    if (g_perf_mode != 1) return;
+    if (!g_perf_mode) return;
     uint64_t d = now - g_perf_last_ns;
     if (!g_perf_last_ns || d > 2000000000ull) {   // first frame, or a stall the window should not average in
         g_perf_win_ns = g_perf_max_ns = 0;
         g_perf_frames = 0;
+        (void)vk_dlssg_take_presented();
+        (void)vk_fg_take_generated();
+        g_perf_fsr_fg_last = vk_fsr_fg_generated_frames();
+        g_perf_xefg_last = vk_xefg_generated_frames();
     } else {
         g_perf_win_ns += d;
         g_perf_frames++;
@@ -1475,9 +1761,66 @@ static void perf_tick(uint64_t now, const MenuTarget *t) {
         if (g_perf_win_ns >= 500000000ull) {
             double base_fps = (g_perf_frames * 1e9) / (double)g_perf_win_ns;
             double base_ms = ((double)g_perf_win_ns / (double)g_perf_frames) / 1e6;
+            uint32_t dlssg_pres = vk_dlssg_take_presented();
+            uint32_t of_gen = vk_fg_take_generated();
+            uint32_t dlssg_cfg = vk_dlssg_frames();
+            uint32_t dlssg_run = vk_dlssg_running();
+            uint64_t fsr_now = vk_fsr_fg_generated_frames();
+            uint64_t fsr_delta = fsr_now >= g_perf_fsr_fg_last ? (fsr_now - g_perf_fsr_fg_last) : 0;
+            g_perf_fsr_fg_last = fsr_now;
+            uint64_t xe_now = vk_xefg_generated_frames();
+            uint64_t xe_delta = xe_now >= g_perf_xefg_last ? (xe_now - g_perf_xefg_last) : 0;
+            g_perf_xefg_last = xe_now;
+            int of_m = vk_fg_active_multiplier();
+            double shown_fps = base_fps;
+            int active_mult = 1;
+            g_perf_fg_tag[0] = 0;
 
-            if (base_fps >= 100.0) snprintf(g_perf_fps_num, sizeof g_perf_fps_num, "%.0f FPS", base_fps);
-            else snprintf(g_perf_fps_num, sizeof g_perf_fps_num, "%.1f FPS", base_fps);
+            if (dlssg_cfg > 0) {
+                if (dlssg_pres > (uint32_t)g_perf_frames) {
+                    shown_fps = (dlssg_pres * 1e9) / (double)g_perf_win_ns;
+                    uint32_t mult = dlssg_run ? dlssg_run : (dlssg_cfg + 1);
+                    active_mult = (int)mult;
+                    snprintf(g_perf_fg_tag, sizeof g_perf_fg_tag, "Base %.0f · DLSS FG %ux", base_fps, mult);
+                } else {
+                    snprintf(g_perf_fg_tag, sizeof g_perf_fg_tag, "Base %.0f · DLSS FG %s", base_fps,
+                             g_open.load(std::memory_order_relaxed) ? "paused" : "idle");
+                }
+            } else if (vk_fsr_fg_active()) {
+                if (fsr_delta > 0) {
+                    shown_fps = ((double)((uint64_t)g_perf_frames + fsr_delta) * 1e9) / (double)g_perf_win_ns;
+                    active_mult = 2;
+                    snprintf(g_perf_fg_tag, sizeof g_perf_fg_tag, "Base %.0f · FSR FG 2x", base_fps);
+                } else {
+                    snprintf(g_perf_fg_tag, sizeof g_perf_fg_tag, "Base %.0f · FSR FG idle", base_fps);
+                }
+            } else if (vk_xefg_active()) {
+                int xm = vk_xefg_active_multiplier();
+                if (xe_delta > 0) {
+                    shown_fps = ((double)((uint64_t)g_perf_frames + xe_delta) * 1e9) / (double)g_perf_win_ns;
+                    active_mult = xm > 1 ? xm : 2;
+                    snprintf(g_perf_fg_tag, sizeof g_perf_fg_tag, "Base %.0f · XeSS-FG %dx", base_fps, active_mult);
+                } else {
+                    snprintf(g_perf_fg_tag, sizeof g_perf_fg_tag, "Base %.0f · XeSS-FG idle", base_fps);
+                }
+            } else if (of_m > 1) {
+                if (of_gen > 0) {
+                    shown_fps = ((double)(g_perf_frames + (int)of_gen) * 1e9) / (double)g_perf_win_ns;
+                    active_mult = of_m;
+                    snprintf(g_perf_fg_tag, sizeof g_perf_fg_tag, "Base %.0f · Optical Flow %dx", base_fps, of_m);
+                } else {
+                    snprintf(g_perf_fg_tag, sizeof g_perf_fg_tag, "Base %.0f · Optical Flow idle", base_fps);
+                }
+            }
+            g_perf_base_fps = base_fps;
+            g_perf_fg_out_fps = shown_fps;
+            g_perf_fg_mult_active = active_mult;
+            g_perf_out_fps = shown_fps;
+
+            if (shown_fps >= 100.0 || g_perf_fg_tag[0])
+                snprintf(g_perf_fps_num, sizeof g_perf_fps_num, "%.0f FPS", shown_fps);
+            else
+                snprintf(g_perf_fps_num, sizeof g_perf_fps_num, "%.1f FPS", shown_fps);
             snprintf(g_perf_ms_num, sizeof g_perf_ms_num, "%.1f ms", base_ms);
             if (g_dt_count >= 10) {
                 uint32_t sorted_dt[1000];
@@ -1549,60 +1892,77 @@ static float perf_gb(float mb) { return mb < 0 ? -1 : mb / 1024; }
 static void perf_picture(const MenuTarget *t, const ImVec4 &c) {
     unsigned out[2], scene[2];
     res_sizes(out, scene);
-    char v[8][64];
+    char v[7][64];
     snprintf(v[0], sizeof v[0], menu_text(UI_MENU_OV_FMT_SIZE), t->width, t->height);
     snprintf(v[1], sizeof v[1], menu_text(UI_MENU_OV_FMT_SIZE), (unsigned)t->image_w, (unsigned)t->image_h);
     snprintf(v[2], sizeof v[2], menu_text(UI_MENU_OV_FMT_SCENE), scene[0], scene[1], scene[0] * 100.0 / out[0]);
-    if (!strcmp(cfg_value("NS2_UPSCALER"), "smrs")) {
-        int s = cfg_int("NS2_SHARPNESS");
-        const char *p = cfg_value("NS2_UPSCALER_PRESET");
-        const char *op = cfg_value("NS2_OPERATION_MODE");
-        bool is_hh = (op && !strcmp(op, "handheld"));
-        snprintf(v[3], sizeof v[3], "Nodix SMRS (%s, %s, %d%% Sharp)",
-                 is_hh ? "Handheld 1080p" : "Docked 1620p",
-                 p ? p : "Quality", s < 0 ? 0 : s > 100 ? 100 : s);
+    const char *u_now = cfg_value("NS2_UPSCALER");
+    const char *p_now = cfg_value("NS2_UPSCALER_PRESET");
+    uint32_t dg_now = vk_dlssg_frames();
+    int fgm_now = stereo_active() ? 1 : vk_fg_active_multiplier();   // no generated frames in 3D
+    char fg_suf[32] = "";
+    if (dg_now > 0) snprintf(fg_suf, sizeof fg_suf, " + DLSS-G %ux", dg_now + 1);
+    else if (vk_fsr_fg_active()) snprintf(fg_suf, sizeof fg_suf, " + FSR FG 2x");
+    else if (vk_xefg_active()) snprintf(fg_suf, sizeof fg_suf, " + XeSS-FG %dx", vk_xefg_active_multiplier());
+    else if (fgm_now > 1) snprintf(fg_suf, sizeof fg_suf, " + OF %dx", fgm_now);
+    if (!strcmp(u_now, "dlss") && vk_dlss_available()) {
+        snprintf(v[3], sizeof v[3], fg_suf[0] ? "DLSS (%s)%s" : "NVIDIA DLSS (%s)", p_now ? p_now : "quality", fg_suf);
+    } else if ((!strcmp(u_now, "fsr4") || !strcmp(u_now, "fsr3")) && vk_fsr4_available()) {
+        const char *fv = vk_fsr4_version_str();
+        snprintf(v[3], sizeof v[3], fg_suf[0] ? "FSR %s (%s)%s" : "AMD FSR %s (%s)", *fv ? fv : "4", p_now ? p_now : "quality", fg_suf);
+    } else if (!strcmp(u_now, "xess") && vk_xess_available()) {
+        const char *xv = vk_xess_version_str();
+        snprintf(v[3], sizeof v[3], fg_suf[0] ? "XeSS %s (%s)%s" : "Intel XeSS %s (%s)", *xv ? xv : "2", p_now ? p_now : "quality", fg_suf);
     } else if (t->scaler == 2) {
         int s = cfg_int("NS2_SHARPNESS");
-        snprintf(v[3], sizeof v[3], menu_text(UI_MENU_OV_FMT_FSR), s < 0 ? 0 : s > 100 ? 100 : s);
+        s = s < 0 ? 0 : s > 100 ? 100 : s;
+        if (!strcmp(u_now, "nis")) snprintf(v[3], sizeof v[3], fg_suf[0] ? "NVIDIA NIS (%d%%)%s" : "NVIDIA NIS, sharpness %d%%", s, fg_suf);
+        else if (!strcmp(u_now, "mako")) snprintf(v[3], sizeof v[3], fg_suf[0] ? "MAKO (%d%%)%s" : "MAKO Scaler, sharpness %d%%", s, fg_suf);
+        else if (fg_suf[0]) snprintf(v[3], sizeof v[3], "FSR 1 (%d%%)%s", s, fg_suf);
+        else snprintf(v[3], sizeof v[3], menu_text(UI_MENU_OV_FMT_FSR), s);
     } else {
-        snprintf(v[3], sizeof v[3], "%s", menu_text(t->scaler ? UI_MENU_OV_SCALE_BILINEAR : UI_MENU_OV_SCALE_NONE));
+        if (dg_now > 0) snprintf(v[3], sizeof v[3], "Native + DLSS-G %ux", dg_now + 1);
+        else if (vk_fsr_fg_active()) snprintf(v[3], sizeof v[3], "Native + FSR FG 2x");
+        else if (vk_xefg_active()) snprintf(v[3], sizeof v[3], "Native + XeSS-FG %dx", vk_xefg_active_multiplier());
+        else if (fgm_now > 1) snprintf(v[3], sizeof v[3], "Optical Flow %dx", fgm_now);
+        else snprintf(v[3], sizeof v[3], "%s", menu_text(t->scaler ? UI_MENU_OV_SCALE_BILINEAR : UI_MENU_OV_SCALE_NONE));
     }
     const char *ref = cfg_value("NS2_REFLEX");
     const char *al = cfg_value("NS2_ANTILAG2");
-    const char *xl = cfg_value("NS2_XELL");
-    if (vk_gpu_is_nvidia()) {
-        snprintf(v[4], sizeof v[4], !strcmp(ref, "boost") ? "Reflex (On + Boost)" : !strcmp(ref, "on") ? "Reflex (On)" : "Off");
-    } else if (vk_has_amd_antilag()) {
-        snprintf(v[4], sizeof v[4], !strcmp(al, "on") ? "Anti-Lag 2 (On)" : "Off");
-    } else if (vk_gpu_is_intel()) {
-        snprintf(v[4], sizeof v[4], !strcmp(xl, "boost") ? "XeLL (On + Boost)" : !strcmp(xl, "on") ? "XeLL (On)" : "Off");
-    } else {
-        snprintf(v[4], sizeof v[4], !strcmp(ref, "boost") ? "Low Latency (Boost)" : !strcmp(ref, "on") ? "Low Latency (On)" : "Off");
+    bool fw = vk_framewarp_active() != 0;
+    bool xell = vk_xell_active() != 0;
+    char ll_buf[48] = "Off";
+    if (vk_dlssg_reflex()) {
+        snprintf(ll_buf, sizeof ll_buf, "%s", !strcmp(ref, "boost") ? "SL Reflex (Boost)" : "SL Reflex (On)");
+    } else if (vk_has_reflex() && strcmp(ref, "off") != 0) {
+        snprintf(ll_buf, sizeof ll_buf, "%s", !strcmp(ref, "boost") ? "Reflex (Boost)" : "Reflex (On)");
+    } else if (vk_has_amd_antilag() && !strcmp(al, "on")) {
+        snprintf(ll_buf, sizeof ll_buf, "Anti-Lag 2 (On)");
     }
-    int fg_mult = vk_fg_active_multiplier();
-    const char *fg_m = cfg_value("NS2_FG_MODE");
-    if (fg_mult > 1 && fg_m && strcmp(fg_m, "off") != 0) {
-        const char *gen = !strcmp(fg_m, "msm_fg") ? "Nodix Super Motion"
-                        : !strcmp(fg_m, "fsr3_fg") ? "FSR 3.1 FG"
-                        : !strcmp(fg_m, "xefg") ? "XeSS MFG" : "Super Motion";
-        snprintf(v[5], sizeof v[5], "%s (%dx Active)", gen, fg_mult);
+    if (xell) {
+        if (!strcmp(ll_buf, "Off")) snprintf(ll_buf, sizeof ll_buf, "XeLL (On)");
+        else { size_t n = strlen(ll_buf); snprintf(ll_buf + n, sizeof ll_buf - n, " + XeLL"); }
+    }
+    if (fw) {
+        if (!strcmp(ll_buf, "Off")) snprintf(v[4], sizeof v[4], "Frame Warp (Exp)");
+        else snprintf(v[4], sizeof v[4], "%s + Frame Warp", ll_buf);
     } else {
-        snprintf(v[5], sizeof v[5], "Off");
+        snprintf(v[4], sizeof v[4], "%s", ll_buf);
     }
     double hz = frame_step_limit_hz();
-    snprintf(v[6], sizeof v[6], "%s", menu_text(UI_MENU_OV_NONE));
-    if (hz > 0) snprintf(v[6], sizeof v[6], menu_text(UI_MENU_OV_FPS), hz);
+    snprintf(v[5], sizeof v[5], "%s", menu_text(UI_MENU_OV_NONE));
+    if (hz > 0) snprintf(v[5], sizeof v[5], menu_text(UI_MENU_OV_FPS), hz);
     const char *pm = present_name(gfx_window_present_mode());
-    snprintf(v[7], sizeof v[7], "%s", pm ? pm : menu_text(UI_MENU_OV_NONE));
-    static const char *const custom_labels[8] = {
-        "Window", "Output", "Scene", "Scaling", "Latency", "Frame Gen", "Limit", "Present"
+    snprintf(v[6], sizeof v[6], "%s", pm ? pm : menu_text(UI_MENU_OV_NONE));
+    static const char *const custom_labels[7] = {
+        "Window", "Output", "Scene", "Scaling", "Latency", "Limit", "Present"
     };
     if (!ImGui::BeginTable("##perfp", 2, ImGuiTableFlags_SizingFixedFit)) return;
     float vw = 0;
     for (auto &s : v) vw = fmaxf(vw, ImGui::CalcTextSize(s).x);
     ImGui::TableSetupColumn("##p0", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn("##p1", ImGuiTableColumnFlags_WidthFixed, vw);
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 7; i++) {
         ImGui::TableNextColumn();
         ImGui::TextColored(c, "%s", custom_labels[i]);
         ImGui::TableNextColumn();
@@ -1655,12 +2015,15 @@ static void perf_full_draw(const MenuTarget *t, float scale) {
         perf_cell(UI_MENU_OV_GAME_GB, perf_gb(s.ram_game_mb));
         ImGui::TableNextColumn();   // the frame row: no label, the rate in its place
         char b[64];
-        snprintf(b, sizeof b, menu_text(UI_MENU_OV_FPS), s.fps);
-        ImGui::TextColored(fps_c, "%s", b);
+        float show_fps = (g_perf_fg_tag[0] && g_perf_out_fps > 1.0) ? (float)g_perf_out_fps : s.fps;
+        snprintf(b, sizeof b, menu_text(UI_MENU_OV_FPS), show_fps);
+        ImGui::TextColored(g_perf_fg_tag[0] ? ImVec4(0.45f, 0.94f, 0.42f, 1.0f) : fps_c, "%s", b);
         perf_cell(UI_MENU_OV_FRAME_MS, s.frame_ms_avg);
         perf_cell(UI_MENU_OV_MAX_MS, s.frame_ms_max);
         ImGui::EndTable();
     }
+    if (g_perf_fg_tag[0])
+        ImGui::TextColored(ImVec4(0.95f, 0.88f, 0.45f, 1.0f), "%s", g_perf_fg_tag);
     float top = s.frame_ms_max > 50 ? s.frame_ms_max : 50;
     // as wide as the panel the tables size; the plot does not count toward that width, so the panel can still shrink
     ImGuiWindow *win = ImGui::GetCurrentWindow();
@@ -1709,8 +2072,9 @@ static void perf_draw(const MenuTarget *t, float scale) {
     ImDrawList *dl = g_open.load(std::memory_order_relaxed) ? ImGui::GetBackgroundDrawList() : ImGui::GetForegroundDrawList();
     ImFont *font = ImGui::GetFont();
     float font_sz = 14.5f * scale, pad_x = 9.0f * scale, pad_y = 5.0f * scale, gap = 8.0f * scale;
-    const char *parts[4] = {g_perf_fps_num, g_perf_1pct_num, g_perf_01pct_num, g_perf_ms_num};
-    static const ImU32 cols[4] = {IM_COL32(255, 255, 255, 255), IM_COL32(210, 225, 245, 225), IM_COL32(180, 205, 235, 200),
+    const char *parts[5] = {g_perf_fps_num, g_perf_fg_tag, g_perf_1pct_num, g_perf_01pct_num, g_perf_ms_num};
+    static const ImU32 cols[5] = {IM_COL32(110, 240, 105, 255), IM_COL32(255, 224, 96, 255),
+                                  IM_COL32(210, 225, 245, 225), IM_COL32(180, 205, 235, 200),
                                   IM_COL32(160, 185, 215, 230)};
     float tw = 0;
     int n = 0;
@@ -1720,7 +2084,7 @@ static void perf_draw(const MenuTarget *t, float scale) {
     ImVec2 p_max(p_min.x + tw + pad_x * 2, p_min.y + font_sz + pad_y * 2);
     dl->AddRectFilled(p_min, p_max, IM_COL32(12, 16, 24, 210), 4.0f * scale);
     float x = p_min.x + pad_x;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         if (!parts[i][0]) continue;
         dl->AddText(font, font_sz, ImVec2(x, p_min.y + pad_y), cols[i], parts[i]);
         x += font->CalcTextSizeA(font_sz, FLT_MAX, -1.0f, parts[i]).x + gap;
@@ -1800,6 +2164,16 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (open) layout_menu(t->width, t->height, scale);
     perf_draw(t, scale);
     ImGui::Render();
+    if (t->hdr) {   // the vertex colours as ST 2084 values, white at the interface brightness; the font is coverage only
+        HdrSettings hs;
+        hdr_settings(&hs);
+        ImU32 in = 0, out = hdr_encode_ui(0, (float)hs.ui);
+        for (ImDrawList *l : ImGui::GetDrawData()->CmdLists)
+            for (ImDrawVert &v : l->VtxBuffer) {
+                if (v.col != in) in = v.col, out = hdr_encode_ui(in, (float)hs.ui);
+                v.col = out;
+            }
+    }
     if (open) g_save_pending = opt_save_tick(0);
     g_cost_ns += plat_now_ns() - t0;
     if (g_test.page >= 0 && frame >= g_test.opened + g_test.per_page * (uint64_t)(g_test.page + 1)) {
@@ -1819,7 +2193,31 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
 
 extern "C" void menu_overlay_draw(VkCommandBuffer cb) {
     uint64_t t0 = plat_now_ns();
-    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cb);
+    ImDrawData *dd = ImGui::GetDrawData();
+    if (const int split = eyes_split()) {
+        ImDrawData both = *dd;
+        both.CmdLists.resize(0);
+        for (int eye = 0; eye < 2; eye++) {
+            const ImVec2 k = split == 2 ? ImVec2(1, 0.5f) : ImVec2(0.5f, 1);
+            const ImVec2 o = !eye ? ImVec2(0, 0)
+                             : split == 2 ? ImVec2(0, dd->DisplaySize.y / 2) : ImVec2(dd->DisplaySize.x / 2, 0);
+            for (ImDrawList *l : dd->CmdLists) {
+                ImDrawList *copy = l->CloneOutput();
+                for (ImDrawVert &v : copy->VtxBuffer) v.pos = ImVec2(v.pos.x * k.x + o.x, v.pos.y * k.y + o.y);
+                for (ImDrawCmd &cmd : copy->CmdBuffer) {
+                    ImVec4 &r = cmd.ClipRect;
+                    r = ImVec4(r.x * k.x + o.x, r.y * k.y + o.y, r.z * k.x + o.x, r.w * k.y + o.y);
+                }
+                both.CmdLists.push_back(copy);
+            }
+        }
+        both.CmdListsCount = both.CmdLists.Size;
+        both.TotalVtxCount *= 2, both.TotalIdxCount *= 2;
+        ImGui_ImplVulkan_RenderDrawData(&both, cb);
+        for (ImDrawList *l : both.CmdLists) IM_DELETE(l);
+    } else {
+        ImGui_ImplVulkan_RenderDrawData(dd, cb);
+    }
     g_cost_ns += plat_now_ns() - t0;
     if (++g_cost_frames == 600) {
         rt_log("menu: %.3f ms CPU per open frame (layout and recording, mean of 600)", g_cost_ns / 600 / 1e6);

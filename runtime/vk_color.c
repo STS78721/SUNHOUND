@@ -2,7 +2,8 @@
 // the game and before the FSR 1 pass or the blit scale it to the window. Settings TOTK_COLOR_BRIGHTNESS (-30..30, %
 // added), TOTK_COLOR_CONTRAST and TOTK_COLOR_SATURATION (%, 100 = unchanged) and TOTK_COLOR_GAMMA (exponent, 1 =
 // unchanged), read when the settings change; the menu's colour profiles only write these four. At the default values
-// nothing is recorded and the present is what it was. Design and preset values: STS78721's colour profiles (issue #136).
+// nothing is recorded for an SDR picture and the present is what it was. Design and preset values: STS78721's colour
+// profiles (issue #136).
 //
 // One compute pass (shaders/color_grade.comp) reads the crop rectangle of the game's image and writes an RGBA16F image
 // of its size, which present_image then hands to FSR or the blit in place of the game's image. The HUD is part of that
@@ -15,6 +16,7 @@
 
 #include "cfg.h"
 #include "color_grade_spv.h"
+#include "hdr.h"
 #include "host.h"
 
 #define SLOTS 8
@@ -46,7 +48,7 @@ static int init(VkCtx *c) {
     VkDescriptorSetLayoutCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
                                            .bindingCount = 2, .pBindings = b};
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 40};
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                      .pSetLayouts = &C.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST,
@@ -142,9 +144,9 @@ static VkFormat unorm_of(VkFormat f) {
     return f;
 }
 
-VkImage vk_color_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, const int crop[4]) {
+VkImage vk_color_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, const int crop[4], int hdr) {
     VkFormat vfmt = unorm_of(fmt);
-    if (!adjusting() && vfmt == fmt) return VK_NULL_HANDLE;
+    if (!adjusting() && vfmt == fmt && !hdr) return VK_NULL_HANDLE;   // HDR: the shader also keeps values in range
     VkCtx *c = vk_ctx();
     if (!C.tried) init(c);
     if (!C.ok || !ensure_image(c, (uint32_t)crop[2], (uint32_t)crop[3])) return VK_NULL_HANDLE;
@@ -172,8 +174,11 @@ VkImage vk_color_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &oi}};
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, C.pipe);
     rec_push(C.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, C.layout, 0, 2, w);
-    struct { int32_t offset[2], size[2]; float adj[4]; } pc = {{crop[0], crop[1]}, {crop[2], crop[3]},
-                                                              {C.adj[0], C.adj[1], C.adj[2], C.adj[3]}};
+    HdrSettings hs;
+    hdr_settings(&hs);
+    struct { int32_t offset[2], size[2]; float adj[4], paper, peak; } pc = {{crop[0], crop[1]}, {crop[2], crop[3]},
+                                                              {C.adj[0], C.adj[1], C.adj[2], C.adj[3]},
+                                                              hdr ? (float)hs.paper : 0.0f, (float)hs.peak};
     vkCmdPushConstants(cb, C.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, ((uint32_t)crop[2] + 7) / 8, ((uint32_t)crop[3] + 7) / 8, 1);
     // later submissions that write src wait for this read; FSR and the blit read the output

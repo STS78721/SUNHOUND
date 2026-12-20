@@ -2,10 +2,15 @@
 #pragma once
 #include <stdint.h>
 
+// Apply SDL3 joystick/gamepad backend hints (NS2_PAD_BACKEND = auto|xinput|all) before SDL_Init().
+void input_configure_sdl_hints(void);
+
 // Bits of libnx HidNpadButton (A=0 B=1 X=2 Y=3 StickL=4 StickR=5 L=6 R=7 ZL=8 ZR=9 Plus=10 Minus=11 Left=12 Up=13 Right=14
 // Down=15) and the stick directions (StickLLeft..Down 16-19, StickRLeft..Down 20-23, derived from the sticks).
 // Sticks are -32767..32767, up is +y. TOTK_INPUT=none reports no input. Callable from any thread.
 void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
+// Lock-free snapshot of the latest normalized stick axes in [-1, 1] for late-latched Frame Warp (vk_framewarp.c).
+void input_latest_sticks(float *lx, float *ly, float *rx, float *ry);
 // The same for host UI (the text entry): never blocked. input_block(1) while a text entry is open: input_poll then
 // reports nothing; input_block(0) when it closes: nothing until all buttons and stick directions are released.
 void input_poll_ui(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);

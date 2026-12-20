@@ -45,7 +45,12 @@
 #include "nvn_tex.h"
 #include "tex.h"
 #include "vk.h"
+#include "vk_dlss.h"
+#include "vk_dlssnr.h"
 #include "vk_exec.h"
+#include "vk_fsr4.h"
+#include "vk_fsr_fg.h"
+#include "vk_xess.h"
 
 enum { W_FORMAT, W_REGION, W_BUFFER, W_OVERLAP, W_COPY, W_CLEAR, W_QUERY, W_COUNT };
 
@@ -79,7 +84,7 @@ static void note_gpu_write(VkExec *ex, uint64_t addr, uint64_t size) {
     Range *r = malloc(sizeof *r);
     if (!r) rt_fatal("vk: out of memory");
     *r = (Range){addr, size};
-    vk_mem_gpu_pending(addr, size);
+    vk_mem_gpu_pending_stage(addr, size);
     vk_completion_add(ex->fence, guest_written_cb, r);
 }
 
@@ -488,35 +493,6 @@ static int buffer_side(const VkExec *ex, const Sub *s, uint64_t addr, uint64_t *
     return 1;
 }
 
-typedef struct { VkBuffer buf; VmaAllocation alloc; } AlignTmp;
-
-static void align_tmp_free(void *arg) {
-    AlignTmp *t = arg;
-    VkCtx *v = vk_ctx();
-    if (v && t->buf) vmaDestroyBuffer(v->vma, t->buf, t->alloc);
-    free(t);
-}
-
-static int alloc_align_tmp(VkExec *ex, uint64_t size, VkBuffer *out) {
-    VkCtx *v = vk_ctx();
-    if (!v || !size) return 0;
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
-                             .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    VkBuffer buf = VK_NULL_HANDLE;
-    VmaAllocation alloc = NULL;
-    if (vmaCreateBuffer(v->vma, &bi, &ai, &buf, &alloc, NULL) != VK_SUCCESS) return 0;
-    AlignTmp *t = malloc(sizeof *t);
-    if (!t) {
-        vmaDestroyBuffer(v->vma, buf, alloc);
-        return 0;
-    }
-    *t = (AlignTmp){buf, alloc};
-    vk_completion_add(ex->fence, align_tmp_free, t);
-    *out = buf;
-    return 1;
-}
-
 static void copy_buffer_image(VkExec *ex, const p_copy_b2t *p, int to_image) {
     Sub s;
     if (!sub_resolve(p->tex, &p->view, p->has_view, &p->r, 1, to_image, &s)) return;
@@ -567,40 +543,14 @@ static void copy_buffer_image(VkExec *ex, const p_copy_b2t *p, int to_image) {
         warn_once(W_FORMAT, "copy of format %#x texture (decoded or expanded on upload): skipped", p->tex->d.format);
         return;
     } else if (to_image) {
-        uint64_t align = (s.aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
-                             ? 4
-                             : (uint64_t)(s.bpb > 0 ? s.bpb : 1);
-        VkBuffer tmp = VK_NULL_HANDLE;
-        if (align > 1 && (c.bufferOffset % align) != 0 && alloc_align_tmp(ex, size, &tmp)) {
-            VkBufferCopy bc = {.srcOffset = m.offset, .dstOffset = 0, .size = size};
-            vkCmdCopyBuffer(ex->cb, m.buffer, tmp, 1, &bc);
-            vk_exec_barrier(ex);
-            VkBufferImageCopy c0 = c;
-            c0.bufferOffset = 0;
-            vkCmdCopyBufferToImage(ex->cb, tmp, s.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c0);
-        } else {
-            vkCmdCopyBufferToImage(ex->cb, m.buffer, s.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
-        }
+        vkCmdCopyBufferToImage(ex->cb, m.buffer, s.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
         written = 1;
     } else {
         if (s.f.vk != s.f.ideal || s.f.expand_rgb || s.f.astc_bw) {
             warn_once(W_FORMAT, "readback of format %#x texture (decoded or expanded on upload): skipped", p->tex->d.format);
             return;
         }
-        uint64_t align = (s.aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
-                             ? 4
-                             : (uint64_t)(s.bpb > 0 ? s.bpb : 1);
-        VkBuffer tmp = VK_NULL_HANDLE;
-        if (align > 1 && (c.bufferOffset % align) != 0 && alloc_align_tmp(ex, size, &tmp)) {
-            VkBufferImageCopy c0 = c;
-            c0.bufferOffset = 0;
-            vkCmdCopyImageToBuffer(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, tmp, 1, &c0);
-            vk_exec_barrier(ex);
-            VkBufferCopy bc = {.srcOffset = 0, .dstOffset = m.offset, .size = size};
-            vkCmdCopyBuffer(ex->cb, tmp, m.buffer, 1, &bc);
-        } else {
-            vkCmdCopyImageToBuffer(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, m.buffer, 1, &c);
-        }
+        vkCmdCopyImageToBuffer(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, m.buffer, 1, &c);
         written = 1;
     }
     ex->recorded++;
@@ -894,11 +844,57 @@ static void clear_tex(VkExec *ex, const p_clear_tex *p) {
         vk_exec_pass_end(ex);
         vk_exec_barrier(ex);
         vkCmdClearDepthStencilImage(ex->cb, img->image, VK_IMAGE_LAYOUT_GENERAL, &dv, 1, &rng);
-        if (img->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)
+        if (img->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) {
+            vk_exec_note_depth_clear(img->image, dv.depth);
             vk_exec_mark_depth_cleared(img, rng.baseArrayLayer, rng.layerCount);
+        }
     }
     ex->recorded++;
     vk_texture_gpu_written_level(t, s.level);
+}
+
+static void eval_dlss(VkExec *ex, const p_eval_dlss *p) {
+    if (!p || !p->in_color || !p->out_color) return;
+    vk_exec_pass_end(ex);
+    // Tier 1 Hybrid AMD FSR Frame Generation: capture UE5's pre-HUD deterministic depth + motion vectors.
+    if (vk_fsr_fg_active() && p->depth && p->mv) {
+        const VkTexImage *dep_i = vk_texture_get(p->depth);
+        int inv_z = dep_i ? vk_exec_depth_is_inverted(dep_i->image) : 1;
+        vk_fsr_fg_capture_nvn2(ex->cb, p, inv_z);
+        ex->recorded++;
+    }
+    int ran = 0;
+    if (vk_fsr4_wanted()) {
+        ran = vk_fsr4_eval_nvn2(ex->cb, p, ex->fence);
+        if (ran && vk_dlssg_frames() > 0) vk_dlss_tag_fg_nvn2(ex->cb, p, ex->fence);
+    } else if (vk_xess_wanted()) {
+        ran = vk_xess_eval_nvn2(ex->cb, p, ex->fence);
+        if (ran && vk_dlssg_frames() > 0) vk_dlss_tag_fg_nvn2(ex->cb, p, ex->fence);
+    } else if (vk_dlss_sr_wanted()) {
+        ran = vk_dlss_eval_nvn2(ex->cb, p, ex->fence);
+    } else if (vk_dlssg_frames() > 0) {
+        vk_dlss_tag_fg_nvn2(ex->cb, p, ex->fence);
+    }
+    if (ran) {
+        vk_dlssnr_eval_nvn2(ex->cb, p, ex->fence);
+        ex->dirty = VK_EXEC_DIRTY_ALL;
+        ex->recorded++;
+        return;
+    }
+    // Fallback when temporal upscaler is unavailable: filtered color copy/blit.
+    p_copy_t2t cp = {0};
+    cp.src = p->in_color;
+    cp.dst = p->out_color;
+    cp.sv = p->in_v; cp.has_sv = p->has_in_v;
+    cp.dv = p->out_v; cp.has_dv = p->has_out_v;
+    int sw = p->in_w ? (int)p->in_w : (int)p->in_color->d.width;
+    int sh = p->in_h ? (int)p->in_h : (int)p->in_color->d.height;
+    int dw = p->out_w ? (int)p->out_w : (int)p->out_color->d.width;
+    int dh = p->out_h ? (int)p->out_h : (int)p->out_color->d.height;
+    cp.sr = (NVNcopyRegion){(int)p->in_x, (int)p->in_y, 0, sw, sh, 1};
+    cp.dr = (NVNcopyRegion){(int)p->out_x, (int)p->out_y, 0, dw, dh, 1};
+    cp.flags = NVN_COPY_FLAGS_LINEAR_FILTER_BIT;
+    copy_t2t(ex, &cp);
 }
 
 void vk_exec_op_xfer(VkExec *ex, uint32_t op, const void *payload) {
@@ -907,6 +903,7 @@ void vk_exec_op_xfer(VkExec *ex, uint32_t op, const void *payload) {
     case OP_COPY_B2T: copy_buffer_image(ex, payload, 1); break;
     case OP_COPY_T2B: copy_buffer_image(ex, payload, 0); break;   // p_copy_b2t: src holds the destination address
     case OP_COPY_T2T: copy_t2t(ex, payload); break;
+    case OP_EVAL_DLSS: eval_dlss(ex, payload); break;
     case OP_CLEAR_TEX: clear_tex(ex, payload); break;
     case OP_SIGNAL_EVENT: signal_event(ex, payload); break;
     case OP_REPORT_COUNTER: report_counter(ex, payload); break;

@@ -142,8 +142,31 @@ void nvn_pool_invalidate(const pool_t *p, uint64_t off, uint64_t size);
 // MemoryPoolFlushMappedRange: the CPU wrote [mem + off, mem + off + size). Weak no-op in nvn_ext.c; a back end that keeps
 // device-side copies of pool memory (vk_memory.c's VRAM mirror) defines it and copies the range again.
 void nvn_pool_flushed(const pool_t *p, uint64_t off, uint64_t size);
-// Records a linear-filtered texture copy/blit for NVN2 passthrough paths (e.g. bare-bones nvnCommandBufferEvaluateDlss).
+// OP_EVAL_DLSS: Switch 2 NVN2 nvnCommandBufferEvaluateDlss -> native NVIDIA Streamline DLSS (with blit fallback).
+typedef struct p_eval_dlss_s {
+    const tex_t *in_color, *out_color, *depth, *mv, *exposure, *bias;
+    view_t in_v, out_v;
+    uint8_t has_in_v, has_out_v, history_reset, pad;
+    uint32_t in_x, in_y, in_w, in_h;
+    uint32_t depth_x, depth_y, mv_x, mv_y;     // where the same rectangle starts in depth and in mv
+    uint32_t out_x, out_y, out_w, out_h;
+    uint32_t flags;
+    float jitter_x, jitter_y, mv_scale_x, mv_scale_y, pre_exposure;
+} p_eval_dlss;
+// Which of a frame's views an evaluation is for. In 3D both eyes share the input textures: the left eye's rectangle
+// starts at the origin, the right eye's beside or below it. An upscaler keeps one history for each.
+static inline int eval_dlss_view(const p_eval_dlss *p) { return (p->in_x | p->in_y) != 0; }
+// Records a linear-filtered texture copy/blit for NVN2 passthrough paths.
 void nvn_cmd_copy_tex_blit(NVNcommandBuffer *cmd, const NVNtexture *src, const NVNtextureView *sv,
                            int sx, int sy, int sw, int sh,
                            const NVNtexture *dst, const NVNtextureView *dv,
                            int dx, int dy, int dw, int dh);
+// Records OP_EVAL_DLSS (engine-native HDR color + depth + motion vectors + jitter -> Streamline DLSS or blit fallback).
+void nvn_cmd_eval_dlss(NVNcommandBuffer *cmd, const NVNtexture *in_color, const NVNtextureView *in_v,
+                       const NVNtexture *out_color, const NVNtextureView *out_v,
+                       const NVNtexture *depth, const NVNtexture *mv,
+                       const NVNtexture *exposure, const NVNtexture *bias,
+                       uint32_t in_x, uint32_t in_y, uint32_t in_w, uint32_t in_h,
+                       uint32_t depth_x, uint32_t depth_y, uint32_t mv_x, uint32_t mv_y,
+                       uint32_t out_x, uint32_t out_y, uint32_t out_w, uint32_t out_h,
+                       uint32_t flags, float jx, float jy, float mvx, float mvy, float pre_exp, uint8_t reset);

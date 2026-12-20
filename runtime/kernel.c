@@ -342,36 +342,69 @@ static int core_allowed(const RtThread *t, int c) { return (int)((t->mask >> c) 
 #define AP_FIRST_NS 250000ull   // the waiter spins this long before the first interruption (most waits end sooner)
 #define AP_GAP_NS 1000000ull    // and interrupts the same owner at most this often
 static int g_ap = -1, g_ap_int;   // g_ap_int: interrupt owners (TOTK_ASYNC_PREEMPT=2: inheritance and disable only)
+static int g_ap_has_avx;          // runtime CPUID+OSXSAVE check: save YMM0-15 only when CPU+OS support AVX
 static int g_ap_log;              // redirects logged so far (AP_LOG_N)
 #define AP_LOG_N 40
 static uintptr_t g_gen_lo, g_gen_hi;   // host code of the lifted modules: first and last function start
 static uint64_t g_ap_sent, g_ap_taken, g_ap_host, g_ap_pc, g_ap_deferred, g_ap_fail, g_ap_spin_ok;
 void kern_ap_stub(void);
+void kern_ap_stub_avx(void);
+
+static int cpu_supports_avx(void) {
+#if defined(__x86_64__) || defined(_M_X64)
+    uint32_t eax = 1, ebx = 0, ecx = 0, edx = 0;
+    __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+    if ((ecx & ((1u << 27) | (1u << 28))) != ((1u << 27) | (1u << 28))) return 0; // OSXSAVE + AVX
+    uint32_t xlo = 0, xhi = 0;
+    __asm__ volatile(".byte 0x0f, 0x01, 0xd0" : "=a"(xlo), "=d"(xhi) : "c"(0));   // xgetbv(0)
+    return (xlo & 6u) == 6u;                                                       // XMM + YMM OS state
+#else
+    return 0;
+#endif
+}
 
 static void ap_init(void) {
     if (g_ap >= 0) return;
+    g_ap_has_avx = cpu_supports_avx();
     const char *e = cfg_value("TOTK_ASYNC_PREEMPT");
     g_ap = strcmp(e, "0") != 0;
     g_ap_int = g_ap && strcmp(e, "2") != 0;
     if (g_ap) {
         RtModule m[16];
         int n = rt_linked_modules(m, 16);
-        uintptr_t lo = UINTPTR_MAX, hi = 0;
+        const uintptr_t host[] = {(uintptr_t)kern_ap_stub, (uintptr_t)kern_ap_stub_avx, (uintptr_t)kern_checkpoint,
+                                  (uintptr_t)rt_svc, (uintptr_t)rt_dispatch, (uintptr_t)rt_call};
+        uintptr_t hlo = UINTPTR_MAX, hhi = 0;
+        for (unsigned i = 0; i < sizeof host / sizeof *host; i++) {
+            if (host[i] < hlo) hlo = host[i];
+            if (host[i] > hhi) hhi = host[i];
+        }
+        // Ignore -Wl,--wrap=f_* host wrappers embedded in m[i].fns[] when computing the lifted code range.
+        uintptr_t lo_b = UINTPTR_MAX, hi_b = 0, lo_a = UINTPTR_MAX, hi_a = 0;
+        uint64_t cnt_b = 0, cnt_a = 0;
         for (int i = 0; i < n; i++)
             for (uint64_t k = 0; k < m[i].count; k++) {
                 uintptr_t f = (uintptr_t)m[i].fns[k];
-                if (res_is_wrap_fn(f)) continue;
-                if (f < lo) lo = f;
-                if (f > hi) hi = f;
+                if (!f) continue;
+                if (f < hlo) {
+                    if (f < lo_b) lo_b = f;
+                    if (f > hi_b) hi_b = f;
+                    cnt_b++;
+                } else if (f > hhi) {
+                    if (f < lo_a) lo_a = f;
+                    if (f > hi_a) hi_a = f;
+                    cnt_a++;
+                }
             }
-        const uintptr_t host[] = {(uintptr_t)kern_ap_stub, (uintptr_t)kern_checkpoint, (uintptr_t)rt_svc,
-                                  (uintptr_t)rt_dispatch, (uintptr_t)rt_call};
-        int bad = !n || lo >= hi;
+        uintptr_t lo = cnt_b >= cnt_a ? lo_b : lo_a;
+        uintptr_t hi = cnt_b >= cnt_a ? hi_b : hi_a;
+        int bad = !n || lo >= hi || (cnt_b + cnt_a == 0);
         for (unsigned i = 0; i < sizeof host / sizeof *host; i++) bad |= host[i] >= lo && host[i] <= hi;
         if (bad) {
             rt_log("kernel: asynchronous preemption off: the lifted code range %#llx-%#llx holds host code",
                    (unsigned long long)lo, (unsigned long long)hi);
             g_ap = 0;
+            g_ap_int = 0;
         } else {
             g_gen_lo = lo;
             g_gen_hi = hi;
@@ -379,7 +412,7 @@ static void ap_init(void) {
         }
     }
     rt_log("kernel: asynchronous preemption of virtual cores %s, priority inheritance and preemption disable %s; lifted "
-           "code exe+%#llx-exe+%#llx", g_ap_int ? "on" : "off", g_ap ? "on (NS2_ASYNC_PREEMPT=0 turns all off)" : "off",
+           "code exe+%#llx-exe+%#llx", g_ap_int ? "on" : "off", g_ap ? "on (TOTK_ASYNC_PREEMPT=0 turns all off)" : "off",
            (unsigned long long)(g_gen_lo ? g_gen_lo - plat_exe_base() : 0),
            (unsigned long long)(g_gen_hi ? g_gen_hi - plat_exe_base() : 0));
 }
@@ -403,11 +436,9 @@ static int prio_of(const RtThread *t) { return g_ap > 0 ? eff_prio(t) : t->prio;
 static volatile uint16_t *ap_tlr(const RtThread *t) { return (volatile uint16_t *)(t->tlr + 0x100); }
 static int ap_disabled(const RtThread *t) { return g_ap > 0 && ap_tlr(t)[0]; }
 
-// kern_ap_stub: entered in place of the interrupted instruction of top-level game code. It keeps every register the
-// game code may have live (volatile GPRs, flags, YMM0-15, MXCSR; the C calls preserve the rest), gives the core up
-// in kern_ap_yield and jumps back to kern_ap_rip(), whose value it first stores in the return slot it reserved at
-// entry, so a stack walk sees the interrupted function as its caller. No ret: the jump keeps call/return pairs
-// balanced. The waiter never writes the owner's stack.
+// kern_ap_stub / kern_ap_stub_avx: entered in place of the interrupted instruction of top-level game code.
+// kern_ap_stub uses pure SSE2 (movdqa XMM0-15) so pre-AVX x86-64-v2 CPUs never fault with SIGILL/0xC000001D;
+// kern_ap_stub_avx saves full YMM0-15 + vzeroupper and is dispatched only when CPUID+OSXSAVE+XGETBV confirm AVX.
 #ifdef _WIN32
 __asm__(".text\n"
         ".globl kern_ap_stub\n"
@@ -415,6 +446,89 @@ __asm__(".text\n"
         ".p2align 4\n"
         "kern_ap_stub:\n"
         ".seh_proc kern_ap_stub\n"
+        "    leaq -8(%rsp), %rsp\n"
+        ".seh_stackalloc 8\n"
+        "    pushfq\n"
+        ".seh_stackalloc 8\n"
+        "    pushq %rax\n"
+        ".seh_pushreg %rax\n"
+        "    pushq %rcx\n"
+        ".seh_pushreg %rcx\n"
+        "    pushq %rdx\n"
+        ".seh_pushreg %rdx\n"
+        "    pushq %r8\n"
+        ".seh_pushreg %r8\n"
+        "    pushq %r9\n"
+        ".seh_pushreg %r9\n"
+        "    pushq %r10\n"
+        ".seh_pushreg %r10\n"
+        "    pushq %r11\n"
+        ".seh_pushreg %r11\n"
+        "    pushq %rbp\n"
+        ".seh_pushreg %rbp\n"
+        "    movq %rsp, %rbp\n"
+        ".seh_setframe %rbp, 0\n"
+        ".seh_endprologue\n"
+        "    andq $-16, %rsp\n"
+        "    subq $320, %rsp\n"   // 0: shadow space, 32: MXCSR saved, 36: MXCSR default, 64: XMM0-15
+        "    movdqa %xmm0, 64(%rsp)\n"
+        "    movdqa %xmm1, 80(%rsp)\n"
+        "    movdqa %xmm2, 96(%rsp)\n"
+        "    movdqa %xmm3, 112(%rsp)\n"
+        "    movdqa %xmm4, 128(%rsp)\n"
+        "    movdqa %xmm5, 144(%rsp)\n"
+        "    movdqa %xmm6, 160(%rsp)\n"
+        "    movdqa %xmm7, 176(%rsp)\n"
+        "    movdqa %xmm8, 192(%rsp)\n"
+        "    movdqa %xmm9, 208(%rsp)\n"
+        "    movdqa %xmm10, 224(%rsp)\n"
+        "    movdqa %xmm11, 240(%rsp)\n"
+        "    movdqa %xmm12, 256(%rsp)\n"
+        "    movdqa %xmm13, 272(%rsp)\n"
+        "    movdqa %xmm14, 288(%rsp)\n"
+        "    movdqa %xmm15, 304(%rsp)\n"
+        "    stmxcsr 32(%rsp)\n"
+        "    movl $0x1f80, 36(%rsp)\n"
+        "    ldmxcsr 36(%rsp)\n"
+        "    cld\n"
+        "    call kern_ap_rip\n"
+        "    movq %rax, 72(%rbp)\n"
+        "    call kern_ap_yield\n"
+        "    ldmxcsr 32(%rsp)\n"
+        "    movdqa 64(%rsp), %xmm0\n"
+        "    movdqa 80(%rsp), %xmm1\n"
+        "    movdqa 96(%rsp), %xmm2\n"
+        "    movdqa 112(%rsp), %xmm3\n"
+        "    movdqa 128(%rsp), %xmm4\n"
+        "    movdqa 144(%rsp), %xmm5\n"
+        "    movdqa 160(%rsp), %xmm6\n"
+        "    movdqa 176(%rsp), %xmm7\n"
+        "    movdqa 192(%rsp), %xmm8\n"
+        "    movdqa 208(%rsp), %xmm9\n"
+        "    movdqa 224(%rsp), %xmm10\n"
+        "    movdqa 240(%rsp), %xmm11\n"
+        "    movdqa 256(%rsp), %xmm12\n"
+        "    movdqa 272(%rsp), %xmm13\n"
+        "    movdqa 288(%rsp), %xmm14\n"
+        "    movdqa 304(%rsp), %xmm15\n"
+        "    movq %rbp, %rsp\n"
+        "    popq %rbp\n"
+        "    popq %r11\n"
+        "    popq %r10\n"
+        "    popq %r9\n"
+        "    popq %r8\n"
+        "    popq %rdx\n"
+        "    popq %rcx\n"
+        "    popq %rax\n"
+        "    popfq\n"
+        "    leaq 8(%rsp), %rsp\n"
+        "    jmpq *-8(%rsp)\n"
+        ".seh_endproc\n"
+        ".globl kern_ap_stub_avx\n"
+        ".def kern_ap_stub_avx; .scl 2; .type 32; .endef\n"
+        ".p2align 4\n"
+        "kern_ap_stub_avx:\n"
+        ".seh_proc kern_ap_stub_avx\n"
         "    leaq -8(%rsp), %rsp\n"   // not sub: the flags are still the interrupted code's until pushfq
         ".seh_stackalloc 8\n"
         "    pushfq\n"
@@ -504,6 +618,82 @@ __asm__(".text\n"
         ".p2align 4\n"
         "kern_ap_stub:\n"
         "    .cfi_startproc\n"
+        "    leaq -136(%rsp), %rsp\n"
+        "    pushfq\n"
+        "    pushq %rax\n"
+        "    pushq %rcx\n"
+        "    pushq %rdx\n"
+        "    pushq %rsi\n"
+        "    pushq %rdi\n"
+        "    pushq %r8\n"
+        "    pushq %r9\n"
+        "    pushq %r10\n"
+        "    pushq %r11\n"
+        "    pushq %rbp\n"
+        "    movq %rsp, %rbp\n"
+        "    andq $-16, %rsp\n"
+        "    subq $320, %rsp\n"
+        "    movdqa %xmm0, 64(%rsp)\n"
+        "    movdqa %xmm1, 80(%rsp)\n"
+        "    movdqa %xmm2, 96(%rsp)\n"
+        "    movdqa %xmm3, 112(%rsp)\n"
+        "    movdqa %xmm4, 128(%rsp)\n"
+        "    movdqa %xmm5, 144(%rsp)\n"
+        "    movdqa %xmm6, 160(%rsp)\n"
+        "    movdqa %xmm7, 176(%rsp)\n"
+        "    movdqa %xmm8, 192(%rsp)\n"
+        "    movdqa %xmm9, 208(%rsp)\n"
+        "    movdqa %xmm10, 224(%rsp)\n"
+        "    movdqa %xmm11, 240(%rsp)\n"
+        "    movdqa %xmm12, 256(%rsp)\n"
+        "    movdqa %xmm13, 272(%rsp)\n"
+        "    movdqa %xmm14, 288(%rsp)\n"
+        "    movdqa %xmm15, 304(%rsp)\n"
+        "    stmxcsr 32(%rsp)\n"
+        "    movl $0x1f80, 36(%rsp)\n"
+        "    ldmxcsr 36(%rsp)\n"
+        "    cld\n"
+        "    call kern_ap_rip\n"
+        "    movq %rax, 88(%rbp)\n"
+        "    call kern_ap_yield\n"
+        "    ldmxcsr 32(%rsp)\n"
+        "    movdqa 64(%rsp), %xmm0\n"
+        "    movdqa 80(%rsp), %xmm1\n"
+        "    movdqa 96(%rsp), %xmm2\n"
+        "    movdqa 112(%rsp), %xmm3\n"
+        "    movdqa 128(%rsp), %xmm4\n"
+        "    movdqa 144(%rsp), %xmm5\n"
+        "    movdqa 160(%rsp), %xmm6\n"
+        "    movdqa 176(%rsp), %xmm7\n"
+        "    movdqa 192(%rsp), %xmm8\n"
+        "    movdqa 208(%rsp), %xmm9\n"
+        "    movdqa 224(%rsp), %xmm10\n"
+        "    movdqa 240(%rsp), %xmm11\n"
+        "    movdqa 256(%rsp), %xmm12\n"
+        "    movdqa 272(%rsp), %xmm13\n"
+        "    movdqa 288(%rsp), %xmm14\n"
+        "    movdqa 304(%rsp), %xmm15\n"
+        "    movq %rbp, %rsp\n"
+        "    popq %rbp\n"
+        "    popq %r11\n"
+        "    popq %r10\n"
+        "    popq %r9\n"
+        "    popq %r8\n"
+        "    popq %rdi\n"
+        "    popq %rsi\n"
+        "    popq %rdx\n"
+        "    popq %rcx\n"
+        "    popq %rax\n"
+        "    popfq\n"
+        "    leaq 136(%rsp), %rsp\n"
+        "    jmpq *-136(%rsp)\n"
+        "    .cfi_endproc\n"
+        ".size kern_ap_stub, .-kern_ap_stub\n"
+        ".globl kern_ap_stub_avx\n"
+        ".type kern_ap_stub_avx, @function\n"
+        ".p2align 4\n"
+        "kern_ap_stub_avx:\n"
+        "    .cfi_startproc\n"
         "    leaq -136(%rsp), %rsp\n"   // not sub: the flags are still the interrupted code's until pushfq
         "    pushfq\n"
         "    pushq %rax\n"
@@ -575,7 +765,7 @@ __asm__(".text\n"
         "    leaq 136(%rsp), %rsp\n"
         "    jmpq *-136(%rsp)\n"
         "    .cfi_endproc\n"
-        ".size kern_ap_stub, .-kern_ap_stub\n");
+        ".size kern_ap_stub_avx, .-kern_ap_stub_avx\n");
 #endif
 
 enum { AP_NONE, AP_RETRY, AP_SENT };
@@ -616,7 +806,7 @@ static int ap_try(RtThread *w) {
     } else {
         o->ap_rip = rip;
         o->ap_pending = 1;
-        to = (uint64_t)(uintptr_t)kern_ap_stub;
+        to = (uint64_t)(uintptr_t)(g_ap_has_avx ? kern_ap_stub_avx : kern_ap_stub);
     }
     if (!plat_intr_resume(o->hthr, to)) {
         o->ap_pending = 0;

@@ -194,7 +194,7 @@ int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t n) {
     static int mode = -1;
     if (mode < 0) {
         mode = rt_knob("REC_END", "1");
-        rt_log("vk_rec: a part the recorder records is ended by %s (NS2_REC_END=%d)",
+        rt_log("vk_rec: a part the recorder records is ended by %s (TOTK_REC_END=%d)",
                mode ? "the recorder" : "the submitting thread", mode);
     }
     if (!rec_live || cb != rec_cb || !mode) {

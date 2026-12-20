@@ -445,12 +445,30 @@ static VkImageView view_of(VkExec *ex, const VkExecTarget *t) {
     VkImageViewCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = t->image,
                                 .viewType = t->view_type, .format = t->format,
                                 .subresourceRange = {t->aspect, t->level, 1, t->base_layer, t->layers}};
+    int is_ds = (t->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0;
     VkImageViewUsageCreateInfo use = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
-                                      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
+                                      .usage = is_ds ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                                     : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
     if (t->blocks) ci.pNext = &use;   // not the BC image's sampling and transfer usages
-    VkImageView view;
-    if (vkCreateImageView(vk_ctx()->device, &ci, NULL, &view) != VK_SUCCESS)
-        rt_fatal("vk: render target view (format %d, %ux%u) could not be created", (int)t->format, t->width, t->height);
+    VkImageView view = VK_NULL_HANDLE;
+    VkResult vr = vkCreateImageView(vk_ctx()->device, &ci, NULL, &view);
+    if (vr != VK_SUCCESS && !ci.pNext) {
+        ci.pNext = &use;
+        vr = vkCreateImageView(vk_ctx()->device, &ci, NULL, &view);
+    }
+    if (vr == VK_ERROR_OUT_OF_DEVICE_MEMORY || vr == VK_ERROR_OUT_OF_HOST_MEMORY) {
+        vk_texture_lock();
+        vk_texture_evict_oom_locked();
+        vk_texture_unlock();
+        vr = vkCreateImageView(vk_ctx()->device, &ci, NULL, &view);
+    }
+    if (vr != VK_SUCCESS) {
+        static int logged_fail;
+        if (logged_fail++ < 16)
+            rt_log("vk: transient render target view failed (rc=%d, fmt=%d %ux%u): skipping attachment",
+                   (int)vr, (int)t->format, t->width, t->height);
+        return VK_NULL_HANDLE;
+    }
     if (ex->nviews == ex->cap_views) {
         ex->cap_views = ex->cap_views ? ex->cap_views * 2 : 16;
         ex->views = realloc(ex->views, sizeof(ViewEnt) * (size_t)ex->cap_views);
@@ -497,7 +515,11 @@ static void tfr_note(const VkExecTarget *t, uint64_t stamp) {
 
 static int tfr_recent(const VkExecTarget *t, uint64_t stamp) {
     const TargetFrames *e = tfr_slot(t);
-    return tfr_match(e, t) && (e->last == stamp ? e->prev : e->last) == stamp - 1;
+    if (!tfr_match(e, t)) return 0;
+    uint64_t prev = e->last == stamp ? e->prev : e->last;
+    // Double- and triple-buffered swapchains and ping-pong render targets are rendered every 2-4 frames;
+    // treating only stamp-1 as recent misclassified them as one-shot LUTs and forced synchronous stalls.
+    return prev > 0 && stamp > prev && (stamp - prev) <= 4;
 }
 
 int vk_exec_targets_recent(VkExec *ex, int any) {
@@ -720,7 +742,9 @@ void vk_exec_pass_begin(VkExec *ex) {
         const VkExecTarget *t = &ex->color[i];
         ca[i] = (VkRenderingAttachmentInfo){.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         if (!t->image) continue;
-        ca[i].imageView = view_of(ex, t);
+        VkImageView cv = view_of(ex, t);
+        if (!cv) continue;
+        ca[i].imageView = cv;
         ca[i].imageLayout = fbl >> i & 1 ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT : VK_IMAGE_LAYOUT_GENERAL;
         if (pcm & (1u << i)) {
             ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
@@ -731,25 +755,31 @@ void vk_exec_pass_begin(VkExec *ex) {
         ca[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     }
     const VkExecTarget *d = &ex->depth;
+    int has_da = 0, has_sa = 0;
     if (d->image) {
-        VkRenderingAttachmentInfo a = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = view_of(ex, d),
-                                       .imageLayout = fbl >> 8 & 1 ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
-                                                                   : VK_IMAGE_LAYOUT_GENERAL,
-                                       .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-        if (d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) {
-            da = a;
-            if (pcm & 0x100u) da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, da.clearValue.depthStencil.depth = pend_clear.depth;
-        }
-        if (d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) {
-            sa = a;
-            if (pcm & 0x200u) sa.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, sa.clearValue.depthStencil.stencil = pend_clear.stencil;
+        VkImageView dv = view_of(ex, d);
+        if (dv) {
+            VkRenderingAttachmentInfo a = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dv,
+                                           .imageLayout = fbl >> 8 & 1 ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+                                                                       : VK_IMAGE_LAYOUT_GENERAL,
+                                           .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+            if (d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) {
+                da = a;
+                has_da = 1;
+                if (pcm & 0x100u) da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, da.clearValue.depthStencil.depth = pend_clear.depth;
+            }
+            if (d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) {
+                sa = a;
+                has_sa = 1;
+                if (pcm & 0x200u) sa.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, sa.clearValue.depthStencil.stencil = pend_clear.stencil;
+            }
         }
     }
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {ex->pass_w, ex->pass_h}},
                           .layerCount = ex->pass_layers, .colorAttachmentCount = ex->pass_ncolor,
                           .pColorAttachments = ca,
-                          .pDepthAttachment = ex->pass_depth ? &da : NULL,
-                          .pStencilAttachment = ex->pass_stencil ? &sa : NULL};
+                          .pDepthAttachment = (ex->pass_depth && has_da) ? &da : NULL,
+                          .pStencilAttachment = (ex->pass_stencil && has_sa) ? &sa : NULL};
     vkCmdBeginRendering(ex->cb, &ri);
     vk_exec_frame.passes++;
     ex->recorded++;
@@ -904,6 +934,33 @@ static void clear_color(VkExec *ex, const p_clear_color *c) {
     clear_attachment(ex, &a);
 }
 
+// Depth polarity tracker: records the last depth clear value per VkImage so DLSS / FSR 4 / FSR-FG / XeSS
+// dynamically detect reverse-Z (< 0.5 -> 1) vs standard-Z (>= 0.5 -> 0) instead of hardcoding polarity.
+#define DEPTH_POL_SLOTS 32
+static struct { VkImage img; float clear_d; } g_depth_pol[DEPTH_POL_SLOTS];
+static uint32_t g_depth_pol_next;
+
+void vk_exec_note_depth_clear(VkImage img, float depth) {
+    if (!img) return;
+    for (int i = 0; i < DEPTH_POL_SLOTS; i++) {
+        if (g_depth_pol[i].img == img) {
+            g_depth_pol[i].clear_d = depth;
+            return;
+        }
+    }
+    uint32_t slot = g_depth_pol_next++ % DEPTH_POL_SLOTS;
+    g_depth_pol[slot].img = img;
+    g_depth_pol[slot].clear_d = depth;
+}
+
+int vk_exec_depth_is_inverted(VkImage img) {
+    if (!img) return 1;
+    for (int i = 0; i < DEPTH_POL_SLOTS; i++) {
+        if (g_depth_pol[i].img == img) return g_depth_pol[i].clear_d < 0.5f ? 1 : 0;
+    }
+    return 1;
+}
+
 static void clear_ds(VkExec *ex, const p_clear_ds *c) {
     if (ex->render_disabled) return;
     resolve_rt(ex);
@@ -926,7 +983,9 @@ static void clear_ds(VkExec *ex, const p_clear_ds *c) {
                 layer.view_type = VK_IMAGE_VIEW_TYPE_2D;
                 for (uint32_t i = 0; i < t->layers; i++) {
                     layer.base_layer = t->base_layer + i;
-                    vk_clear_stencil_masked(ex->cb, t->format, t->samples, t->aspect, view_of(ex, &layer),
+                    VkImageView lv = view_of(ex, &layer);
+                    if (!lv) continue;
+                    vk_clear_stencil_masked(ex->cb, t->format, t->samples, t->aspect, lv,
                                              ex->pass_w, ex->pass_h, scissor, sm, (uint32_t)c->stencil);
                     ex->recorded += 9;
                     vk_exec_frame.passes++;
@@ -942,7 +1001,10 @@ static void clear_ds(VkExec *ex, const p_clear_ds *c) {
     float d = c->depth < 0.0f ? 0.0f : c->depth > 1.0f ? 1.0f : c->depth;
     ex->pass_clear = d;
     ex->pass_cleared = 1;
-    if (asp & VK_IMAGE_ASPECT_DEPTH_BIT) vk_exec_mark_depth_cleared(t->img, t->base_layer, t->layers);
+    if (asp & VK_IMAGE_ASPECT_DEPTH_BIT) {
+        vk_exec_note_depth_clear(t->image, d);
+        vk_exec_mark_depth_cleared(t->img, t->base_layer, t->layers);
+    }
     VkClearDepthStencilValue v = {d, (uint32_t)c->stencil & 0xff};
     if (whole_target(ex, t)) {
         if (t->layers == ex->pass_layers) {
@@ -1139,9 +1201,9 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
         case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG: case OP_PUSH_CONST:
             vk_exec_op_draw(ex, h->op, a);
             break;
-        case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX:
+        case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_EVAL_DLSS:
             if (h->op != OP_CLEAR_TEX) vk_exec_frame.copies++;
-            if (vk_dump_armed) vk_dump_copy(ex, h->op, a);
+            if (vk_dump_armed && h->op != OP_EVAL_DLSS) vk_dump_copy(ex, h->op, a);
             // fall through
         case OP_SIGNAL_EVENT: case OP_REPORT_COUNTER: case OP_RESET_COUNTER: case OP_RENDER_ENABLE: case OP_RENDER_COND:
         case OP_CLEAR_BUF:

@@ -491,6 +491,7 @@ uint64_t vk_sync_submit_record(VkSyncRecordFn record, void *context, uint64_t su
     rec_begin(s->cb);
     int recorded = record(s->cb, fence, submitted_ticks, context);
     s = &slots[cur_slot];   // the last part (vk_sync_split)
+    if (vk_texture_record_small_readbacks(s->cb, fence)) recorded = 1;
     if (recorded) ts_end(s->cb, fence);
     else ts_drop();
     // The recorder is done with the part: the end-of-submission crumb, then the end, by the recorder when it records.

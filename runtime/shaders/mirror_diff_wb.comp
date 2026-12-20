@@ -4,19 +4,29 @@ layout(local_size_x = 256) in;
 layout(set = 0, binding = 0, std430) readonly  buffer MirrorBuf { uvec4 mbuf[];  };
 layout(set = 0, binding = 1, std430)           buffer SnapBuf   { uvec4 msnap[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer HostBuf   { uvec4 host[];  };
+layout(set = 0, binding = 3, std430)           buffer DirtyBuf  { uint  dirty[]; };
 
 layout(push_constant) uniform PC {
     uint count_vec4;
+    uint flags;
 };
 
 void main() {
     uint stride = gl_NumWorkGroups.x * 256u;
+    bool write_host = (flags & 1u) != 0u;
+    bool mark_dirty = (flags & 2u) != 0u;
     for (uint i = gl_GlobalInvocationID.x; i < count_vec4; i += stride) {
         uvec4 v = mbuf[i];
         uvec4 s = msnap[i];
         if (any(notEqual(v, s))) {
             msnap[i] = v;
-            host[i] = v;
+            if (write_host) host[i] = v;
+            if (mark_dirty) {
+                uint page = i >> 8u;
+                uint word = page >> 5u;
+                uint bit = 1u << (page & 31u);
+                if ((dirty[word] & bit) == 0u) atomicOr(dirty[word], bit);
+            }
         }
     }
 }

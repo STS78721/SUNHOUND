@@ -187,4 +187,5 @@ void audio_mixer_render(AudioRenderer *r, double seconds);   // after audio_voic
 // device stalled).
 int64_t audio_mixer_pace_ns(AudioRenderer *r, uint64_t now);
 int audio_buffer_empty(const AudrenWaveBuffer *b);   // no samples to decode: played as soon as it is reached
+int audio_output_channels(void);                     // resolved host output channel topology: 2 (stereo) or 6 (5.1)
 void audio_device_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs);   // IAudioDevice

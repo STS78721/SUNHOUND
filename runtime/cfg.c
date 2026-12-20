@@ -16,10 +16,6 @@
 #include "host.h"
 #include "platform/platform.h"
 
-#ifndef _WIN32
-extern char **environ;
-#endif
-
 #define PREFIX "NS2_"
 #define PREFIX_LEN 4
 #define CFG_MAX_KEYS 512
@@ -42,28 +38,37 @@ static const char *const known[] = {
     "BIND_SKIP", "BIND_STATS", "BIND_UP", "BIND_X", "BIND_Y",
     "BIND_ZL", "BIND_ZR", "BLOCK_VIEWS_3D", "CLOTH_REALTIME", "COLOR_BRIGHTNESS", "COLOR_CONTRAST", "COLOR_GAMMA", "COLOR_PRESET", "COLOR_SATURATION", "CORE_DIAG", "CRIT", "CRIT_OUT", "DESC_TEMPLATE", "DEVICE_PROFILE",
     "DRAW_BISECT", "DUALSENSE", "DUALSENSE_AUDIO", "DUALSENSE_AUDIO_MODE", "DUALSENSE_HAPTICS", "DUALSENSE_TRIGGERS", "DUALSENSE_TRIGGER_STRENGTH", "DUALSENSE_VOL",
-    "DUMP", "DUMP_BUF", "DUMP_DIR", "DUMP_LOG", "DUMP_SKIP_RUNS", "DUMP_TEX", "DUMP_UBO",
+    "DUMP", "DUMP_BUF", "DUMP_DIR", "DUMP_LOG", "DUMP_SKIP_RUNS", "DUMP_TEX", "DUMP_UBO", "DWM_SAFE_FULLSCREEN",
     "EXEFS", "EXPERIMENTAL_GEOMETRY", "FEEDBACK", "FIX_C0", "FIX_INDIRECT_RESET", "FIX_VS_FAULT", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_DIR", "FLIGHT_FRAMES", "FLIGHT_SPIKE_MS",
-    "FLIGHT_THUMBS", "FMZ", "FMZ_SEL", "FOV", "FOV_PATCH", "FPS60", "FPS_LIMIT", "FRAME_GEN", "FREEZE_IDLE", "FREE_CORES", "FULLSCREEN", "GATHER_BIAS", "GEOMETRY_CONTEXT", "GEOMETRY_CONTEXT_ORIGIN", "GPL", "GPL_DRAW_BUILD", "GPU",
+    "FLIGHT_THUMBS", "FMZ", "FMZ_SEL", "FOV", "FOV_PATCH", "FPS60", "FPS_LIMIT", "FRAME_GEN", "FREEZE_IDLE", "FREE_CORES", "FULLSCREEN", "GATHER_BIAS", "GEOMETRY_CONTEXT", "GEOMETRY_CONTEXT_ORIGIN", "GPL", "GPL_DRAW_BUILD", "GPU", "HDR", "HDR_PEAK", "HDR_PAPER_WHITE", "HDR_UI_BRIGHTNESS",
     "GPU_DESWIZZLE", "GPU_INDEX", "GPU_NAME", "HIGHFPS_FIX", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "LANG", "LIB_PREBUILD",
     "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LIVE_INPUT", "LOCALE", "LOD_GUARD", "LOW_LATENCY", "MEMORY", "MENU_LANG", "MENU_TEST",
     "MENU_TEST_DIR", "MENU_TEST_SET", "MENU_THEME", "MINIMAL_LAYOUT", "MIRROR_GAP", "MOTION", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE", "NATIVE_GS", "NX2_READ_NOWAIT",
-    "NVN2_MODE_TRACE", "NVN2_MODE_TRACE_START_MS", "NVN2_MODE_TRACE_DURATION_MS", "ONE_PER_CORE", "OPERATION_MODE", "OUTPUT_RES", "PAD_LAYOUT", "PAIR_LOG", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_GPU_MS", "PERF_SLOW_MS", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT",
-    "PRESENT_HOLD", "PREWARM_XLATE", "PROBE_IPC_CHILD", "PROBE_MOVIE", "PROBE_MOVIE_SHOT", "PROBE_NVN_CHILD", "PROBE_SERVICES_CHILD", "PROFILE", "PROFILE_CHAINS", "PROFILE_DIR", "PROFILE_FRAMES",
+    "NVN2_MODE_TRACE", "NVN2_MODE_TRACE_START_MS", "NVN2_MODE_TRACE_DURATION_MS", "NO_LOGFILE", "NV_IABS_FIX", "ONE_PER_CORE", "OPERATION_MODE", "OUTPUT_RES", "PAD_BACKEND", "PAD_LAYOUT", "PAIR_LOG", "PASCAL_CTA_GUARD", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_GPU_MS", "PERF_SLOW_MS", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT", "POOL_FINI_WAIT",
+    "PRESENT_HOLD", "PREPARE_WARM_DRIVER", "PREWARM_XLATE", "PROBE_IPC_CHILD", "PROBE_MOVIE", "PROBE_MOVIE_SHOT", "PROBE_NVN_CHILD", "PROBE_SERVICES_CHILD", "PROFILE", "PROFILE_CHAINS", "PROFILE_DIR", "PROFILE_FRAMES",
     "PROFILE_MAIN", "PROFILE_RENDER", "PROFILE_SLOW", "PUSH_SKIP", "PUSH_STAGE", "RDOC", "RDOC_DIR", "RDOC_DLL", "REALTIME", "REC_END", "REEXEC", "REFLEX",
     "RENDER_SCALE", "REPLAY_ASYNC", "RESOLUTION", "ANISO", "RES_HOOK",
     "REPLAY_CHECK", "RESOLVE_CHECK", "ROMFS", "ROMFS_INDEX", "ROMFS_MMAP", "ROMFS_MODS", "ROMFS_PATCHES",
     "ROMFS_PROOF_DIR", "ROMFS_VERIFY", "RUMBLE", "RUMBLE_CURVE", "RUMBLE_STRENGTH", "RUMBLE_TRIGGERS", "SAVE", "SHADER_CACHE",
-    "SHADER_DUMP", "SHADER_FAILURE_DUMP", "SHADER_MEMO", "SHADOW", "SHARED_FONTS", "SHARPNESS", "SHOTS", "SHOTS_DIR", "SHOTS_FULL", "SKIP_COMPUTE", "SKIP_DRAWS", "SKIP_STAGE", "SPEED_PROBE", "SPIN", "SPIN_HANDOFF_US", "SPLIT_DRAWS", "SPLIT_US", "STICK_DEADZONE", "SWKBD_ANSWER",
-    "SWKBD_TEST", "TEST_PAD", "TEST_PREPARE_SHADERS", "TEX_ALIAS", "TEX_HASH", "TEX_MEMO", "TEX_VRAM_PRESSURE", "TIMER_1MS", "REC_BATCH", "TRACE", "UBO_SNAPSHOT", "UPSCALER", "UPSCALER_PRESET", "VK_DYN_A2C", "VK_DYN_VERTEX", "VK_NOOPT", "VK_NO_FLOAT64",
+    "SHADER_DUMP", "SHADER_FAILURE_DUMP", "SHADER_MEMO", "SHADER_USER_PACK", "SHADOW", "SHARED_FONTS", "SHARPNESS", "SHOTS", "SHOTS_DIR", "SHOTS_FULL", "SKIP_COMPUTE", "SKIP_DRAWS", "SKIP_STAGE", "SPEED_PROBE", "SPIN", "SPIN_HANDOFF_US", "SPLIT_DRAWS", "SPLIT_US", "STICK_DEADZONE", "SWKBD_ANSWER",
+    "SWKBD_TEST", "TEST_PAD", "TEST_PREPARE_SHADERS", "TEX_ALIAS", "TEX_HASH", "TEX_MEMO", "TEX_VRAM_PRESSURE", "TIMER_1MS", "REC_BATCH", "TRACE", "UBO_SNAPSHOT", "UPSCALER", "UPSCALER_PRESET", "VK14", "VK14_HOST_COPY", "VK14_HOST_READBACK", "VK_DYN_A2C", "VK_DYN_VERTEX", "VK_NOOPT", "VK_NO_FLOAT64",
     "VK_PRESENT", "VK_RECORDER", "VK_SSBO_ALIGN", "VK_SUBGROUP", "VK_SUBGROUP_PIN", "VK_VALIDATION", "VOLUME", "VRAM_HEADROOM", "VS_OUTS",
     "WB_EXACT", "WB_FENCE_LIMIT", "WINDOW_SIZE", "XESS_PRESET", "XLATE", "XLATE_ID", "XLATE_PROCS", "ZERO_UPLOAD", "ZSTD_CHECK", "ZSTD_NATIVE",
     "ANTILAG2",
+    "HUD_POSITION",
+    "DLSS_MODEL", "DLSS5", "DLSS5_PRESET", "DLSS5_STYLE", "DLSS5_INTENSITY", "DLSS5_STRUCTURE", "DLSS5_TONE",
+    "DLSS_LOG",
+    "FSR4_MODEL",
+    "STEREO", "STEREO_DEPTH", "STEREO_CONVERGENCE", "STEREO_UI_DEPTH", "STEREO_SWAP", "LEIA_DIR", "LEIA_TEST",
     "FG_MODE",
     "FG_MULT",
     "FG_FLOW",
     "FG_STILL",
     "FG_TYPE",
+    "FRAMEWARP",
+    "FRAMEWARP_MODE",
+    "FRAMEWARP_STRENGTH",
+    "FRAMEWARP_DEBUG",
     "FXAA",
     "SMAA",
     "SSAO",
@@ -75,20 +80,23 @@ static const char *const known[] = {
 static const struct { const char *key, *section; } sections[] = {
     {"FPS_LIMIT", "frame rate"}, {"FPS60", "frame rate"},
     {"REALTIME", "frame rate"}, {"CLOTH_REALTIME", "frame rate"}, {"HIGHFPS_FIX", "frame rate"},
-    {"FULLSCREEN", "display"}, {"WINDOW_SIZE", "display"}, {"PERF_OVERLAY", "display"}, {"VK_PRESENT", "display"},
-    {"GPU_INDEX", "display"}, {"OUTPUT_RES", "display"}, {"RENDER_SCALE", "display"},
+    {"FULLSCREEN", "display"}, {"DWM_SAFE_FULLSCREEN", "display"}, {"WINDOW_SIZE", "display"}, {"PERF_OVERLAY", "display"}, {"VK_PRESENT", "display"},
+    {"GPU_INDEX", "display"}, {"GPU_NAME", "display"}, {"OUTPUT_RES", "display"}, {"RENDER_SCALE", "display"},
     {"RESOLUTION", "graphics"}, {"ANISO", "graphics"}, {"UPSCALER", "display"},
     {"UPSCALER_PRESET", "display"}, {"REFLEX", "display"},
     {"LOW_LATENCY", "display"}, {"FRAME_GEN", "display"}, {"XESS_PRESET", "display"},
-    {"SHARPNESS", "display"}, {"ASPECT", "display"}, {"FOV", "display"}, {"RES_HOOK", "display"}, {"OPERATION_MODE", "display"},
+    {"SHARPNESS", "display"}, {"ASPECT", "display"}, {"HUD_POSITION", "display"}, {"FOV", "display"}, {"RES_HOOK", "display"}, {"OPERATION_MODE", "display"},
     {"VK_NOOPT", "display"}, {"COLOR_PRESET", "display"},
     {"COLOR_BRIGHTNESS", "display"}, {"COLOR_CONTRAST", "display"}, {"COLOR_SATURATION", "display"},
     {"COLOR_GAMMA", "display"},
+    {"HDR", "display"}, {"HDR_PEAK", "display"}, {"HDR_PAPER_WHITE", "display"}, {"HDR_UI_BRIGHTNESS", "display"},
+    {"STEREO", "display"}, {"STEREO_DEPTH", "display"}, {"STEREO_CONVERGENCE", "display"}, {"STEREO_UI_DEPTH", "display"},
+    {"STEREO_SWAP", "display"},
     {"DEVICE_PROFILE", "display"}, {"ASSUME_FOCUS", "display"},
     {"MENU_LANG", "language"}, {"MENU_THEME", "language"}, {"LANG", "language"},
     {"VOLUME", "audio"}, {"AUDIO_CHANNELS", "audio"},
     {"MOTION", "input"}, {"RUMBLE_STRENGTH", "input"}, {"RUMBLE_CURVE", "input"}, {"RUMBLE_TRIGGERS", "input"},
-    {"PAD_LAYOUT", "input"}, {"STICK_DEADZONE", "input"}, {"MOUSE_SENS", "input"}, {"INPUT_RECORD", "input"},
+    {"PAD_BACKEND", "input"}, {"PAD_LAYOUT", "input"}, {"STICK_DEADZONE", "input"}, {"MOUSE_SENS", "input"}, {"INPUT_RECORD", "input"},
     {"DUALSENSE", "input"}, {"DUALSENSE_TRIGGERS", "input"}, {"DUALSENSE_TRIGGER_STRENGTH", "input"},
     {"DUALSENSE_AUDIO", "input"}, {"DUALSENSE_AUDIO_MODE", "input"}, {"DUALSENSE_VOL", "input"}, {"DUALSENSE_HAPTICS", "input"},
     {"BIND_A", "input"}, {"BIND_B", "input"}, {"BIND_X", "input"}, {"BIND_Y", "input"}, {"BIND_LCLICK", "input"},
@@ -118,6 +126,13 @@ static const struct { const char *key, *section; } sections[] = {
     {"FG_TYPE", "display"},
     {"FG_MULT", "display"},
     {"ANTILAG2", "display"},
+    {"DLSS_MODEL", "display"}, {"DLSS5", "display"}, {"DLSS5_PRESET", "display"}, {"DLSS5_STYLE", "display"},
+    {"DLSS5_INTENSITY", "display"}, {"DLSS5_STRUCTURE", "display"}, {"DLSS5_TONE", "display"},
+    {"FSR4_MODEL", "display"},
+    {"FRAMEWARP", "display"},
+    {"FRAMEWARP_MODE", "display"},
+    {"FRAMEWARP_STRENGTH", "display"},
+    {"FRAMEWARP_DEBUG", "display"},
     {"FXAA", "display"},
     {"SMAA", "display"},
     {"AO", "display"},
@@ -132,33 +147,50 @@ static const struct { const char *key, *section; } sections[] = {
 #define RESTART 0
 static const CfgMeta metas[] = {
     // Screen
-    {"FULLSCREEN", "0", "0|1", LIVE}, {"WINDOW_SIZE", "1920x1080", NULL, LIVE},
-    {"VK_PRESENT", "mailbox", "mailbox|fifo|immediate", LIVE}, {"GPU_INDEX", "", NULL, RESTART},
+    {"FULLSCREEN", "0", "0|1|2", LIVE}, {"DWM_SAFE_FULLSCREEN", "auto", "auto|0|1", LIVE}, {"WINDOW_SIZE", "1920x1080", NULL, LIVE},
+    {"VK_PRESENT", "fifo", "mailbox|fifo|immediate", LIVE}, {"GPU_INDEX", "", NULL, RESTART}, {"GPU_NAME", "", NULL, RESTART},
     {"PERF_OVERLAY", "off", "off|fps|full", LIVE},
-    {"OUTPUT_RES", "1920x1080", NULL, LIVE}, {"RENDER_SCALE", "game", "game|33|50|58|67|75|100|125|150|200", LIVE},
-    {"RESOLUTION", "original", "original|720|900|1080|1440|2160", RESTART},
+    {"OUTPUT_RES", "1920x1080", NULL, LIVE}, {"RENDER_SCALE", "game", "game|33|50|58|67|75|85|100|125|150|200", RESTART},
+    {"RESOLUTION", "original", "original|720|900|1080|1440|2160|3456|4320", RESTART},
     {"ANISO", "16", "game|2|4|8|16", RESTART},
     {"RES_HOOK", "1", "0|1", LIVE},
     {"VK_NOOPT", "0", "0|1", RESTART},
-    {"UPSCALER", "fsr", "smrs|fsr|bilinear|off", LIVE}, {"SHARPNESS", "80", "0..100", LIVE},
-    {"UPSCALER_PRESET", "quality", "native|ultra_quality|quality|balanced|performance|ultra_performance", LIVE},
-    {"REFLEX", "boost", "off|on|boost", LIVE},
-    {"LOW_LATENCY", "boost", "auto|boost|on|off", LIVE},
+    {"UPSCALER", "fsr", "dlss|fsr4|fsr3|xess|fsr|nis|mako|bilinear|off|smrs", RESTART}, {"SHARPNESS", "80", "0..100", LIVE},
+    {"UPSCALER_PRESET", "quality", "native|ultra_quality|quality|balanced|performance|ultra_performance", RESTART},
+    {"DLSS_MODEL", "transformer2", "auto|cnn|transformer|transformer2", LIVE},
+    // DLSS 5 Neural Rendering (vk_dlssnr.c); needs the player's nvngx_dlssnr.dll
+    {"DLSS5", "off", "off|on", LIVE}, {"DLSS5_PRESET", "auto", "auto|1|2|3", LIVE},
+    {"DLSS5_STYLE", "default", "default|natural|cinematic", LIVE}, {"DLSS5_INTENSITY", "100", "0..200", LIVE},
+    {"DLSS5_STRUCTURE", "100", "0..200", LIVE}, {"DLSS5_TONE", "100", "0..200", LIVE},
+    {"FSR4_MODEL", "auto", "auto|lite", RESTART},
+    {"REFLEX", "off", "off|on|boost", LIVE},
+    {"LOW_LATENCY", "off", "auto|boost|on|off", LIVE},
+    {"FRAMEWARP", "0", "0|1", LIVE},
+    {"FRAMEWARP_MODE", "auto", "auto|rstick|steer|demo", LIVE},
+    {"FRAMEWARP_STRENGTH", "1.0", "0.1..4.0", LIVE},
+    {"FRAMEWARP_DEBUG", "0", "0|1|2", LIVE},
     {"FRAME_GEN", "0", "0|1", LIVE},
-    {"FG_MODE", "off", "off|msm_fg|fsr3_fg|xefg", LIVE},
+    {"FG_MODE", "off", "off|auto|dlss_fg|fsr3_fg|fsr4_fg|xess_fg|xefg|optical_flow|msm_fg", RESTART},
     {"FG_MULT", "2x", "2x|3x|4x|6x", LIVE},
     {"FG_TYPE", "fixed", "fixed|adaptive", LIVE},
     {"FG_STILL", "1", "0|1", LIVE},
     {"FG_FLOW", "80", "10..100", LIVE},
     {"XESS_PRESET", "quality", "native|quality|balanced|performance|ultra_performance", RESTART},
-    {"ASPECT", "fit", "fit|stretch", LIVE}, {"FOV", "100", "70..140", LIVE},
+    {"ASPECT", "fit", "fit|auto|window|16:9|21:9|32:9|16:10|stretch", LIVE},
+    {"HUD_POSITION", "16:9", "16:9|edges", LIVE},   // NS2_ASPECT=window/ultrawide: HUD in the 16:9 area or at the edges
+    {"FOV", "100", "70..140", LIVE},
     // colour adjustment (vk_color.c); the preset is the menu's, the four values are what the present uses
     {"COLOR_PRESET", "default", "default|vivid|clarity|custom", LIVE}, {"COLOR_BRIGHTNESS", "0", "-30..30", LIVE},
     {"COLOR_CONTRAST", "100", "70..150", LIVE}, {"COLOR_SATURATION", "100", "50..200", LIVE},
     {"COLOR_GAMMA", "1", "0.8..1.2", LIVE},
+    {"HDR", "off", "off|on", LIVE}, {"HDR_PEAK", "1000", "400..4000", LIVE},
+    {"HDR_PAPER_WHITE", "203", "80..500", LIVE}, {"HDR_UI_BRIGHTNESS", "203", "80..500", LIVE},
+    {"STEREO", "off", "off|sbs|ou|leia", LIVE}, {"STEREO_DEPTH", "40", "0..100", LIVE},
+    {"STEREO_CONVERGENCE", "100", "25..400", LIVE}, {"STEREO_UI_DEPTH", "0", "-50..50", LIVE},
+    {"STEREO_SWAP", "0", "0|1", LIVE},
     {"DEVICE_PROFILE", "auto", "auto|desktop|deck", RESTART},
     // Game
-    {"FPS_LIMIT", "60", "30|60", LIVE}, {"FPS60", "1", "0|1", LIVE},
+    {"FPS_LIMIT", "60", "30|40|45|60|90|120|144|165|240|display", LIVE}, {"FPS60", "1", "0|1", LIVE},
     {"REALTIME", "1", "0|1", RESTART}, {"CLOTH_REALTIME", "1", "0|1", RESTART},
     {"HIGHFPS_FIX", "1", "0|1", RESTART},
     {"LANG", "", "ja|en-US|fr|de|it|es|zh-CN|ko|nl|pt|ru|zh-TW|en-GB|fr-CA|es-419|zh-Hans|zh-Hant|pt-BR", RESTART},
@@ -168,7 +200,8 @@ static const CfgMeta metas[] = {
     {"VOLUME", "100", "0..100", LIVE},
     {"AUDIO_CHANNELS", "stereo", "auto|stereo|5.1", RESTART},
     {"MOTION", "1", "0|1", LIVE}, {"RUMBLE_STRENGTH", "130", "0..300", LIVE}, {"RUMBLE_CURVE", "0.6", "0.2..1.5", LIVE},
-    {"RUMBLE_TRIGGERS", "0", "0|1", LIVE}, {"PAD_LAYOUT", "auto", "auto|nintendo|xbox|xbox_prompts", LIVE},
+    {"RUMBLE_TRIGGERS", "0", "0|1", LIVE}, {"PAD_BACKEND", "auto", "auto|xinput|all", RESTART},
+    {"PAD_LAYOUT", "auto", "auto|nintendo|xbox|xbox_prompts", LIVE},
     {"DUALSENSE", "0", "0|1", LIVE},
     {"DUALSENSE_TRIGGERS", "1", "0|1", LIVE},
     {"DUALSENSE_TRIGGER_STRENGTH", "100", "0..100", LIVE},
@@ -183,7 +216,7 @@ static const CfgMeta metas[] = {
     {"ASYNC_PREEMPT", "1", "0|1|2", RESTART}, {"REPLAY_ASYNC", "0", "0|1", RESTART},
     {"FREE_CORES", "0", "0|1", RESTART}, {"TIMER_1MS", "1", "0|1", RESTART}, {"REC_BATCH", "0", "0..64", RESTART},
     // shaders and pipelines
-    {"PIPE_WAIT", "default", "default|draw", RESTART}, {"PIPE_SKIP", "any", "strict|any|fullscreen", RESTART},
+    {"PIPE_WAIT", "default", "default|draw", RESTART}, {"PIPE_SKIP", "fullscreen", "strict|any|fullscreen", RESTART},
     {"LIB_PREBUILD", "1", "0|1", RESTART}, {"LIB_PREBUILD_THREADS", "", "1..64", RESTART},
     {"PIPE_PREBUILD", "1", "0|1", RESTART}, {"PREWARM_XLATE", "", "1..64", RESTART}, {"GPL", "", "0|1", RESTART},
     // textures and memory
@@ -208,7 +241,7 @@ static const CfgMeta metas[] = {
     {"NVN2_MODE_TRACE_START_MS", "0", "0..600000", RESTART},
     {"NVN2_MODE_TRACE_DURATION_MS", "0", "0..600000", RESTART},
     {"INPUT_RECORD", "", NULL, RESTART},
-    {"ANTILAG2", "on", "off|on", LIVE},
+    {"ANTILAG2", "off", "off|on", LIVE},
     {"XELL", "off", "off|on|boost", LIVE},
     {"XESS_QUALITY", "quality", "ultra_quality_plus|ultra_quality|quality|balanced|performance|ultra_performance|aa", LIVE},
     {"FXAA", "1", "0|1", LIVE},
@@ -347,43 +380,14 @@ static int profile_of(void) {
 
 const char *cfg_device_profile(void) { return profile_of() ? "deck" : "desktop"; }
 
-static uint32_t env_prefix_mask(void) {
-    static uint32_t cached_gen = ~0u;
-    static uint32_t cached_mask = 0x1ffu;
-    uint32_t g = plat_env_gen();
-    if (__builtin_expect(__atomic_load_n(&cached_gen, __ATOMIC_ACQUIRE) == g, 1))
-        return __atomic_load_n(&cached_mask, __ATOMIC_RELAXED);
-    static const char *const kPrefEq[] = {"NS2_", "STARFOX_", "YATMB_", "FF_", "MTF_", "MKW_", "DKB_", "OOT_", "TOTK_"};
-    static const size_t kPrefLen[] = {4, 8, 6, 3, 4, 4, 4, 4, 5};
-    char **ep = environ;
-    if (!ep) return 0x1ffu;
-    uint32_t mask = 0;
-    for (; *ep; ep++) {
-        const char *s = *ep;
-        for (size_t i = 0; i < 9; i++) {
-            if (!(mask & (1u << i)) && !strncasecmp(s, kPrefEq[i], kPrefLen[i])) {
-                mask |= (1u << i);
-                break;
-            }
-        }
-        if (mask == 0x1ffu) break;
-    }
-    __atomic_store_n(&cached_mask, mask, __ATOMIC_RELAXED);
-    __atomic_store_n(&cached_gen, g, __ATOMIC_RELEASE);
-    return mask;
-}
-
 // DKB_X in the environment stands for TOTK_X and wins over it: the TOTK_ names come from TotK Recomp and stay, so its
 // fixes keep applying without a rename.
 static const char *dkb_alias(const char *name) {
-    uint32_t mask = env_prefix_mask();
-    if (!mask) return NULL;
     char alias[96];
     const char *u = unprefix(name);
-    if (!u || strlen(u) >= sizeof alias - 10) return NULL;
+    if (!u || strlen(u) >= sizeof alias - 6) return NULL;
     static const char *const kPrefixes[] = {"NS2", "STARFOX", "YATMB", "FF", "MTF", "MKW", "DKB", "OOT", "TOTK"};
     for (size_t i = 0; i < sizeof kPrefixes / sizeof *kPrefixes; i++) {
-        if (!(mask & (1u << i))) continue;
         snprintf(alias, sizeof alias, "%s_%s", kPrefixes[i], u);
         const char *e = getenv(alias);
         if (e) return e;
@@ -419,7 +423,7 @@ const char *cfg_get(const char *name) {
 // Whether name's value comes from the player (the environment or dkb.ini), not a profile or the table.
 int cfg_is_set(const char *name) { return raw_get(name) != NULL; }
 
-unsigned cfg_version(void) { return __atomic_load_n(&version, __ATOMIC_ACQUIRE) + plat_env_gen(); }
+unsigned cfg_version(void) { return __atomic_load_n(&version, __ATOMIC_ACQUIRE); }
 
 int cfg_from_env(const char *name) { return env_of(name) != NULL; }
 

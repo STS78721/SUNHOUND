@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#version 450
+// MAKO Spatial Scaler adapted for SteelTemple YATMB present path (sRGB/UNORM input with crop rect).
+// Adapted from https://github.com/eugeniosegala/MAKO (engine/mako-render/src/shaders/spatial_scaling.comp,
+// Copyright (C) 2025-2026 Eugenio Segala and contributors, GPL-3.0-or-later).
+// 4x4 sharpened-cubic reconstruction in 9 filtered samples + local clamp + anti-ringing + edge-aware sharpening.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, rgba16f) uniform writeonly image2D dst;
+layout(push_constant) uniform P {
+    ivec2 src_off;
+    ivec2 src_size;
+    ivec2 dst_size;
+    float sharpness;   // 0..1
+    float limit;       // largest value a channel may end at: 1, or the peak of an HDR picture
+} pc;
+
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+vec4 sharpenedCubicWeights(float f) {
+    float f2 = f * f;
+    float f3 = f2 * f;
+    const float t = 0.8;
+    return vec4(
+        t * (-f + 2.0 * f2 - f3),
+        1.0 + (t - 3.0) * f2 + (2.0 - t) * f3,
+        t * f + (3.0 - 2.0 * t) * f2 + (t - 2.0) * f3,
+        t * (-f2 + f3)
+    );
+}
+
+vec3 clean(vec3 c) { return any(isnan(c)) ? vec3(0.0) : clamp(c, vec3(0.0), vec3(1.0)); }
+
+vec3 texel_crop(ivec2 local_at) {
+    ivec2 c = clamp(local_at, ivec2(0), pc.src_size - 1) + pc.src_off;
+    return clean(texelFetch(src, clamp(c, ivec2(0), textureSize(src, 0) - 1), 0).rgb);
+}
+
+vec3 filtered_crop(float lx, float ly, vec2 full_inv) {
+    float cx = clamp(lx, 0.5, float(pc.src_size.x) - 0.5) + float(pc.src_off.x);
+    float cy = clamp(ly, 0.5, float(pc.src_size.y) - 0.5) + float(pc.src_off.y);
+    return clean(textureLod(src, vec2(cx, cy) * full_inv, 0.0).rgb);
+}
+
+vec3 mako_resolve(vec3 reconstructed, vec3 c00, vec3 c10, vec3 c01, vec3 c11, float fx, float fy, float sharpness) {
+    vec3 bilinear = mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
+    vec3 lo = min(min(c00, c10), min(c01, c11));
+    vec3 hi = max(max(c00, c10), max(c01, c11));
+    reconstructed = clamp(reconstructed, lo, hi);
+
+    float minL = min(min(luma(c00), luma(c10)), min(luma(c01), luma(c11)));
+    float maxL = max(max(luma(c00), luma(c10)), max(luma(c01), luma(c11)));
+    float contrast = maxL - minL;
+    float ringingRisk = smoothstep(0.06, 0.30, contrast);
+    vec3 baseColor = mix(reconstructed, bilinear, ringingRisk * 0.22);
+
+    vec3 localAvg = 0.25 * (c00 + c10 + c01 + c11);
+    float hEdge = abs(luma(c10) - luma(c00)) + abs(luma(c11) - luma(c01));
+    float vEdge = abs(luma(c01) - luma(c00)) + abs(luma(c11) - luma(c10));
+    float edgeDir = abs(hEdge - vEdge) / (hEdge + vEdge + 0.0001);
+    const float baseline = 3.0;
+    float gain = baseline * sharpness * mix(0.18, 0.32, edgeDir) * mix(1.0, 0.55, ringingRisk);
+    vec3 sharpened = baseColor + (baseColor - localAvg) * gain;
+
+    float envelope = baseline * (0.02 + contrast * 0.08);
+    sharpened = clamp(sharpened, lo - envelope, hi + envelope);
+    return clamp(sharpened, vec3(0.0), vec3(1.0));
+}
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.dst_size))) return;
+    const vec2 fullInv = 1.0 / vec2(textureSize(src, 0));
+    const vec2 sSize = vec2(pc.src_size);
+    const vec2 sPos = (vec2(g) + vec2(0.5)) * sSize / vec2(pc.dst_size) - vec2(0.5);
+    const ivec2 sBase = ivec2(floor(sPos));
+    const vec2 frac = fract(sPos);
+
+    const vec4 wx = sharpenedCubicWeights(frac.x);
+    const vec4 wy = sharpenedCubicWeights(frac.y);
+    const vec3 sx = vec3(wx.x, wx.y + wx.z, wx.w);
+    const vec3 sy = vec3(wy.x, wy.y + wy.z, wy.w);
+    const vec3 px = vec3(float(sBase.x - 1), float(sBase.x) + wx.z / sx.y, float(sBase.x + 2)) + vec3(0.5);
+    const vec3 py = vec3(float(sBase.y - 1), float(sBase.y) + wy.z / sy.y, float(sBase.y + 2)) + vec3(0.5);
+
+    vec3 reconstructed =
+        filtered_crop(px.x, py.x, fullInv) * (sx.x * sy.x) +
+        filtered_crop(px.y, py.x, fullInv) * (sx.y * sy.x) +
+        filtered_crop(px.z, py.x, fullInv) * (sx.z * sy.x) +
+        filtered_crop(px.x, py.y, fullInv) * (sx.x * sy.y) +
+        filtered_crop(px.y, py.y, fullInv) * (sx.y * sy.y) +
+        filtered_crop(px.z, py.y, fullInv) * (sx.z * sy.y) +
+        filtered_crop(px.x, py.z, fullInv) * (sx.x * sy.z) +
+        filtered_crop(px.y, py.z, fullInv) * (sx.y * sy.z) +
+        filtered_crop(px.z, py.z, fullInv) * (sx.z * sy.z);
+
+    const vec3 c00 = texel_crop(sBase);
+    const vec3 c10 = texel_crop(sBase + ivec2(1, 0));
+    const vec3 c01 = texel_crop(sBase + ivec2(0, 1));
+    const vec3 c11 = texel_crop(sBase + ivec2(1, 1));
+    if (any(isnan(reconstructed)) || any(isinf(reconstructed)))
+        reconstructed = mix(mix(c00, c10, frac.x), mix(c01, c11, frac.x), frac.y);
+
+    vec3 outc = mako_resolve(reconstructed, c00, c10, c01, c11, frac.x, frac.y, pc.sharpness);
+    imageStore(dst, g, vec4(min(outc, vec3(pc.limit)), 1.0));
+}

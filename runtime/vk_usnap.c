@@ -309,6 +309,11 @@ VkUsnap *vk_usnap_take(const uint64_t *handles, int n) {
     if (s->nreg && (s->arena = arena_get(total))) {
         for (int i = 0; i < s->nreg; i++) {
             size_t len = (size_t)(s->reg[i].hi - s->reg[i].lo);
+            if (!plat_mem_readable(s->reg[i].lo, len)) {
+                s->reg[i].dropped = 1;
+                s->refused++;
+                continue;
+            }
             uint8_t *cpu = s->arena->cpu + s->reg[i].off;
             memcpy(cpu, (const void *)(uintptr_t)s->reg[i].lo, len);
             memcpy(s->arena->map + s->reg[i].off, cpu, len);
@@ -371,9 +376,11 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
     }
     uint64_t t0 = kern_now_ns();
     U.ncol = 0;
+    plat_mutex_lock(&T.lock);
     seed_inherited(&U.col, &U.ncol, &U.ccol, U.last_ubo);
     for (int i = 0; i < n; i++)
         if (handles[i]) collect(&U.col, &U.ncol, &U.ccol, U.last_ubo, nvn_op_first(handles[i]), 0);
+    plat_mutex_unlock(&T.lock);
     sort_col(U.col, U.ncol, U.ccol, &U.tmp, &U.ctmp);
     wr_prune(vk_sync_fence_done());
     // merge, keeping only what lies wholly in one imported pool and no GPU write in flight touches
@@ -401,6 +408,15 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
     if (!(U.arena = arena_get(total))) return;
     for (int i = 0; i < U.nreg; i++) {
         size_t len = (size_t)(U.reg[i].hi - U.reg[i].lo);
+        if (!plat_mem_readable(U.reg[i].lo, len)) {
+            static volatile int32_t logged;
+            if (plat_inc32(&logged) <= 8)
+                rt_log("vk_usnap: skipped unreadable UBO range %#llx+%#zx (pool unmapped)",
+                       (unsigned long long)U.reg[i].lo, len);
+            U.reg[i].dropped = 1;
+            U.refused++;
+            continue;
+        }
         uint8_t *cpu = U.arena->cpu + U.reg[i].off;
         memcpy(cpu, (const void *)(uintptr_t)U.reg[i].lo, len);
         memcpy(U.arena->map + U.reg[i].off, cpu, len);
@@ -413,6 +429,24 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
 void vk_usnap_end(uint64_t fence) {
     if (U.arena) vk_completion_add(fence, arena_done, U.arena), U.arena = NULL;
     U.on = 0, U.gen++;
+}
+
+static void clear_last_ubo_range(BoundUbo tbl[6][18], uint64_t lo, uint64_t hi) {
+    for (int st = 0; st < 6; st++) {
+        for (int sl = 0; sl < 18; sl++) {
+            uint64_t a = tbl[st][sl].addr, sz = tbl[st][sl].size;
+            if (sz && a < hi && a + sz > lo) tbl[st][sl] = (BoundUbo){0, 0};
+        }
+    }
+}
+
+void vk_usnap_pool_fini(uint64_t addr, uint64_t n) {
+    if (!n) return;
+    uint64_t lo = addr, hi = addr + n;
+    clear_last_ubo_range(U.last_ubo, lo, hi);
+    plat_mutex_lock(&T.lock);
+    clear_last_ubo_range(T.last_ubo, lo, hi);
+    plat_mutex_unlock(&T.lock);
 }
 
 // First region whose end is above a.

@@ -22,6 +22,7 @@
 #include "game_profile.h"
 #include "gfx.h"
 #include "gfx_wsys.h"
+#include "host.h"
 #include "input.h"
 #include "input_sdl.h"
 #include "ui/menu.h"
@@ -258,7 +259,11 @@ static void open_window(void *arg) {
     gfx_cfg_window_size(&w, &h);
     char title[128];
     const char *dn = game_profile()->display_name;
-    snprintf(title, sizeof title, "%s", (dn && *dn) ? dn : "Universal NS2 Title");
+    const char *base_title = (dn && *dn) ? dn : "Universal NS2 Title";
+    if (rt_port_version[0])
+        snprintf(title, sizeof title, "%s v%s", base_title, rt_port_version);
+    else
+        snprintf(title, sizeof title, "%s", base_title);
     g_win = SDL_CreateWindow(title, w, h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!g_win) {
         rt_log("gfx: SDL_CreateWindow failed (%s)", SDL_GetError());

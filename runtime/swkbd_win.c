@@ -120,7 +120,7 @@ int text_entry_run(const SwkbdRequest *req, uint16_t *out, size_t cap, size_t *n
     int y_hint = y_edit + h_edit + u / 2, y_btn = y_hint + u * 3 / 2, ch = y_btn + bh + pad;
 
     RECT wr = {0, 0, cw + 2 * pad, ch};
-    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU, ex = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU, ex = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT | WS_EX_TOPMOST;
     AdjustWindowRectExForDpi(&wr, style, FALSE, ex, dpi);
     int ww = wr.right - wr.left, wh = wr.bottom - wr.top, x = CW_USEDEFAULT, y = CW_USEDEFAULT;
     RECT orc;
@@ -149,9 +149,11 @@ int text_entry_run(const SwkbdRequest *req, uint16_t *out, size_t cap, size_t *n
     SendMessageW(e.edit, EM_LIMITTEXT, (WPARAM)req->max_len, 0);
     e.edit_proc = (WNDPROC)SetWindowLongPtrW(e.edit, GWLP_WNDPROC, (LONG_PTR)edit_proc);
 
+    ClipCursor(NULL);
     if (owner) EnableWindow(owner, FALSE);
     ShowWindow(e.wnd, SW_SHOW);
     SetForegroundWindow(e.wnd);
+    BringWindowToTop(e.wnd);
     SetFocus(e.edit);
     SendMessageW(e.edit, EM_SETSEL, 0, -1);
     SetTimer(e.wnd, TIMER_ID, TIMER_MS, NULL);

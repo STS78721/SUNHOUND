@@ -278,7 +278,8 @@ static void isa_dump(VkPipeline p, uint64_t vs, uint64_t gs, uint64_t fs) {
     for (uint32_t i = 0; i < ne; i++) {
         VkPipelineExecutableInfoKHR ei = {.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, .pipeline = p, .executableIndex = i};
         const char *stage = pr[i].stages & VK_SHADER_STAGE_VERTEX_BIT ? "vertex" : pr[i].stages & VK_SHADER_STAGE_FRAGMENT_BIT ? "fragment"
-                          : pr[i].stages & VK_SHADER_STAGE_GEOMETRY_BIT ? "geometry" : "other";
+                          : pr[i].stages & VK_SHADER_STAGE_GEOMETRY_BIT ? "geometry"
+                          : pr[i].stages & VK_SHADER_STAGE_COMPUTE_BIT ? "compute" : "other";
         char line[2048];
         int n = snprintf(line, sizeof line, "vk: pipeline %p (NVN 2 stages %016llx %016llx %016llx) executable %u %s \"%s\" \"%s\":", (void *)p,
                          (unsigned long long)vs, (unsigned long long)gs, (unsigned long long)fs, i, stage, pr[i].name, pr[i].description);
@@ -440,11 +441,96 @@ static void describe(uint32_t code, char *o, size_t size) {
     else snprintf(o, size, "unknown code %#x", code);
 }
 
+// Lightweight always-on ring of the most recent compute dispatches so a GPU hang or svcBreak names the exact compute
+// shader hash, NVN 2 origin, LocalSize and dispatch grid around the hung submission without needing heavy checkpoints.
+enum { DISPATCH_RING = 64 };
+typedef struct {
+    uint64_t seq;
+    uint64_t fence;
+    uint64_t origin;
+    uint8_t key[8];
+    uint32_t local[3];
+    uint32_t grid[3];
+    int indirect;
+} DispatchCrumb;
+static DispatchCrumb disp_ring[DISPATCH_RING];
+static volatile uint64_t disp_seq;
+
+void vk_crumb_note_dispatch(uint64_t fence, const uint8_t key[32], uint64_t origin, const uint32_t local[3],
+                            uint32_t gx, uint32_t gy, uint32_t gz, int indirect) {
+    uint64_t s = __atomic_add_fetch(&disp_seq, 1, __ATOMIC_RELAXED);
+    DispatchCrumb *d = &disp_ring[(s - 1) & (DISPATCH_RING - 1)];
+    d->fence = fence;
+    d->origin = origin;
+    if (key) memcpy(d->key, key, sizeof d->key);
+    else memset(d->key, 0, sizeof d->key);
+    if (local) { d->local[0] = local[0]; d->local[1] = local[1]; d->local[2] = local[2]; }
+    else { d->local[0] = d->local[1] = d->local[2] = 1; }
+    d->grid[0] = gx; d->grid[1] = gy; d->grid[2] = gz;
+    d->indirect = indirect;
+    __atomic_store_n(&d->seq, s, __ATOMIC_RELEASE);
+}
+
+static void dispatch_crumbs_report(uint32_t hung_submit) {
+    uint64_t cur = __atomic_load_n(&disp_seq, __ATOMIC_ACQUIRE);
+    if (!cur) return;
+    uint64_t first = cur > DISPATCH_RING ? cur - DISPATCH_RING : 0;
+    uint32_t matched = 0;
+    if (hung_submit) {
+        for (uint64_t s = cur; s > first && matched < 16; s--) {
+            const DispatchCrumb *d = &disp_ring[(s - 1) & (DISPATCH_RING - 1)];
+            if (__atomic_load_n(&d->seq, __ATOMIC_ACQUIRE) != s) continue;
+            if ((uint32_t)(d->fence & 0x0fffffffu) != hung_submit) continue;
+            uint64_t thr = (uint64_t)d->local[0] * d->local[1] * d->local[2];
+            if (d->indirect)
+                rt_log("vk: GPU breadcrumb compute [sub %llu]: key=%02x%02x%02x%02x%02x%02x%02x%02x origin=%016llx "
+                       "local=(%u,%u,%u) (%llu thr) indirect",
+                       (unsigned long long)d->fence, d->key[0], d->key[1], d->key[2], d->key[3], d->key[4], d->key[5],
+                       d->key[6], d->key[7], (unsigned long long)d->origin, d->local[0], d->local[1], d->local[2],
+                       (unsigned long long)thr);
+            else
+                rt_log("vk: GPU breadcrumb compute [sub %llu]: key=%02x%02x%02x%02x%02x%02x%02x%02x origin=%016llx "
+                       "local=(%u,%u,%u) (%llu thr) grid=(%u,%u,%u)",
+                       (unsigned long long)d->fence, d->key[0], d->key[1], d->key[2], d->key[3], d->key[4], d->key[5],
+                       d->key[6], d->key[7], (unsigned long long)d->origin, d->local[0], d->local[1], d->local[2],
+                       (unsigned long long)thr, d->grid[0], d->grid[1], d->grid[2]);
+            matched++;
+        }
+    }
+    if (!matched) {
+        uint32_t shown = 0;
+        for (uint64_t s = cur; s > first && shown < 12; s--) {
+            const DispatchCrumb *d = &disp_ring[(s - 1) & (DISPATCH_RING - 1)];
+            if (__atomic_load_n(&d->seq, __ATOMIC_ACQUIRE) != s) continue;
+            uint64_t thr = (uint64_t)d->local[0] * d->local[1] * d->local[2];
+            if (d->indirect)
+                rt_log("vk: recent compute #%u [sub %llu]: key=%02x%02x%02x%02x%02x%02x%02x%02x origin=%016llx "
+                       "local=(%u,%u,%u) (%llu thr) indirect",
+                       shown, (unsigned long long)d->fence, d->key[0], d->key[1], d->key[2], d->key[3], d->key[4],
+                       d->key[5], d->key[6], d->key[7], (unsigned long long)d->origin, d->local[0], d->local[1],
+                       d->local[2], (unsigned long long)thr);
+            else
+                rt_log("vk: recent compute #%u [sub %llu]: key=%02x%02x%02x%02x%02x%02x%02x%02x origin=%016llx "
+                       "local=(%u,%u,%u) (%llu thr) grid=(%u,%u,%u)",
+                       shown, (unsigned long long)d->fence, d->key[0], d->key[1], d->key[2], d->key[3], d->key[4],
+                       d->key[5], d->key[6], d->key[7], (unsigned long long)d->origin, d->local[0], d->local[1],
+                       d->local[2], (unsigned long long)thr, d->grid[0], d->grid[1], d->grid[2]);
+            shown++;
+        }
+    }
+}
+
 void vk_crumbs_report(void) {
     if (set_cp) checkpoints_report();
-    if (!words) return;
-    char reached[96], finished[96];
-    describe(words[0], reached, sizeof reached);
-    describe(words[1], finished, sizeof finished);
-    rt_log("vk: GPU breadcrumbs: the GPU last reached %s; everything before %s had finished", reached, finished);
+    uint32_t hung_sub = 0;
+    if (words) {
+        uint32_t w0 = words[0], w1 = words[1];
+        char reached[96], finished[96];
+        describe(w0, reached, sizeof reached);
+        describe(w1, finished, sizeof finished);
+        rt_log("vk: GPU breadcrumbs: the GPU last reached %s; everything before %s had finished", reached, finished);
+        unsigned k0 = w0 >> 28;
+        if (k0 == VK_CRUMB_SUBMIT || k0 == VK_CRUMB_SUBMIT_END) hung_sub = w0 & 0x0fffffffu;
+    }
+    dispatch_crumbs_report(hung_sub);
 }

@@ -13,6 +13,7 @@
 #include <SDL3/SDL.h>
 
 #include "cfg.h"
+#include "game_profile.h"
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
@@ -22,11 +23,15 @@
 #include "vk.h"
 #include "platform/platform.h"
 
-enum { STICK_MAX = 32767, STICK_DIR = 16384, TRIGGER_ON = 16384, RESCAN_MS = 1000 };
+enum { STICK_MAX = 32767, STICK_DIR = 16384, TRIGGER_ON = 16384, RESCAN_MS = 1000, MAX_PADS = 8, PROMOTE_AXIS = 8192 };
 
 static PlatMutex lock = PLAT_MUTEX_INIT;
 static int state;                    // 0 not started, 1 running, -1 disabled or SDL failed
-static SDL_Gamepad *pad;
+static SDL_Gamepad *pad;             // currently active gamepad (mirrors pads[active_pad])
+static SDL_Gamepad *pads[MAX_PADS];  // all open gamepads so ghost/companion HID interfaces never shadow the real pad
+static int pad_count;
+static int active_pad = -1;
+static int raw_joy_logged;
 static uint64_t next_scan;
 static int pad_rumble;               // the open gamepad has rumble motors
 static volatile int32_t pad_labels[4];  // ... and the labels of its south, east, west, north buttons (PAD_LABEL_*), any thread
@@ -313,20 +318,56 @@ static void stick(SDL_GamepadAxis ax, SDL_GamepadAxis ay, float dead, int32_t ou
     input_pad_stick(SDL_GetGamepadAxis(pad, ax), -(int32_t)SDL_GetGamepadAxis(pad, ay), dead, out);
 }
 
-// Open the first gamepad when none is open or the open one went away; logs once per change.
-static void scan_pads(void) {
-    if (pad && SDL_GamepadConnected(pad)) return;
-    if (pad) {
-        SDL_CloseGamepad(pad); pad = NULL; sensor_pad = 0; sensor_ok = 0;
-        plat_xchg32(&pad_layout_shown, -1);
-        for (int i = 0; i < 4; i++) plat_xchg32(&pad_labels[i], PAD_LABEL_NONE);
-        rt_log("input: gamepad disconnected");
+void input_configure_sdl_hints(void) {
+#ifdef _WIN32
+    const char *mode = cfg_value("NS2_PAD_BACKEND");
+    if (!mode || SDL_strcasecmp(mode, "xinput") != 0) return;
+    // On Windows 11 / 2.4GHz XInput dongles (e.g. GameSir Cyclone 2), RawInput / HIDAPI / WGI / GameInput can grab
+    // a companion HID interface or fail to read reports while standard XInput works cleanly.
+    SDL_HintPriority prio = SDL_HINT_OVERRIDE;
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_RAWINPUT, "0", prio);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI, "0", prio);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_WGI, "0", prio);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_DIRECTINPUT, "0", prio);
+#ifdef SDL_HINT_JOYSTICK_GAMEINPUT
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_GAMEINPUT, "0", prio);
+#endif
+    SDL_SetHintWithPriority(SDL_HINT_XINPUT_ENABLED, "1", prio);
+    static volatile int32_t logged;
+    if (!plat_xchg32(&logged, 1))
+        rt_log("input: XInput-only gamepad backend enabled (pad_backend = xinput)");
+#endif
+}
+
+static int pad_is_open(SDL_JoystickID id) {
+    for (int i = 0; i < pad_count; i++)
+        if (pads[i] && SDL_GetGamepadID(pads[i]) == id) return 1;
+    return 0;
+}
+
+static int pad_has_activity(SDL_Gamepad *p) {
+    if (!p || !SDL_GamepadConnected(p)) return 0;
+    for (int k = PAD_SOUTH; k < PAD_ZL; k++)
+        if (SDL_GetGamepadButton(p, pad_sdl[k])) return 1;
+    if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > TRIGGER_ON) return 1;
+    if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > TRIGGER_ON) return 1;
+    for (int k = PAD_ZR + 1; k < PAD_COUNT; k++)
+        if (SDL_GetGamepadButton(p, pad_sdl[k])) return 1;
+    static const SDL_GamepadAxis axes[4] = {SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY,
+                                            SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY};
+    for (int i = 0; i < 4; i++) {
+        int32_t v = SDL_GetGamepadAxis(p, axes[i]);
+        if (v > PROMOTE_AXIS || v < -PROMOTE_AXIS) return 1;
     }
-    int n = 0;
-    SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    for (int i = 0; ids && i < n && !pad; i++) pad = SDL_OpenGamepad(ids[i]);
-    SDL_free(ids);
-    if (!pad) return;
+    return 0;
+}
+
+static void select_active_pad(int idx, const char *reason) {
+    if (idx < 0 || idx >= pad_count || !pads[idx]) return;
+    active_pad = idx;
+    pad = pads[idx];
+    sensor_pad = 0;
+    sensor_ok = 0;
     pad_rumble = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
     pad_east_a = SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A;
     for (int i = 0; i < 4; i++) {
@@ -343,8 +384,67 @@ static void scan_pads(void) {
     }
     pad_layout = -1;
     int motion = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL);
-    rt_log("input: gamepad \"%s\" (%s, %s, east button %s)", SDL_GetGamepadName(pad), pad_rumble ? "rumble" : "no rumble",
-           motion ? "gyro and accelerometer" : "no motion sensors", pad_east_a ? "labelled A" : "not labelled A");
+    rt_log("input: active gamepad [%d/%d] \"%s\" (vid=%04x pid=%04x, %s, %s, east button %s%s%s)",
+           idx + 1, pad_count, SDL_GetGamepadName(pad),
+           (unsigned)SDL_GetGamepadVendor(pad), (unsigned)SDL_GetGamepadProduct(pad),
+           pad_rumble ? "rumble" : "no rumble",
+           motion ? "gyro and accelerometer" : "no motion sensors",
+           pad_east_a ? "labelled A" : "not labelled A",
+           reason ? ", " : "", reason ? reason : "");
+}
+
+// Keep all connected gamepads open (up to MAX_PADS) so a companion/ghost HID device never shadows the real pad.
+static void scan_pads(void) {
+    int out = 0;
+    SDL_Gamepad *prev = pad;
+    active_pad = -1;
+    for (int i = 0; i < pad_count; i++) {
+        if (pads[i] && SDL_GamepadConnected(pads[i])) {
+            if (pads[i] == prev) active_pad = out;
+            pads[out++] = pads[i];
+        } else if (pads[i]) {
+            if (pads[i] == prev) {
+                pad = NULL;
+                sensor_pad = 0;
+                sensor_ok = 0;
+                plat_xchg32(&pad_layout_shown, -1);
+                for (int k = 0; k < 4; k++) plat_xchg32(&pad_labels[k], PAD_LABEL_NONE);
+                rt_log("input: gamepad disconnected");
+            }
+            SDL_CloseGamepad(pads[i]);
+        }
+    }
+    for (int i = out; i < MAX_PADS; i++) pads[i] = NULL;
+    pad_count = out;
+    if (active_pad < 0) pad = NULL;
+
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    for (int i = 0; ids && i < n && pad_count < MAX_PADS; i++) {
+        if (pad_is_open(ids[i])) continue;
+        SDL_Gamepad *gp = SDL_OpenGamepad(ids[i]);
+        if (!gp) continue;
+        pads[pad_count++] = gp;
+        rt_log("input: detected gamepad [%d] \"%s\" (vid=%04x pid=%04x)",
+               pad_count, SDL_GetGamepadName(gp),
+               (unsigned)SDL_GetGamepadVendor(gp), (unsigned)SDL_GetGamepadProduct(gp));
+    }
+    SDL_free(ids);
+
+    if (pad_count == 0) {
+        int nj = 0;
+        SDL_JoystickID *jids = SDL_GetJoysticks(&nj);
+        if (nj > 0 && !raw_joy_logged) {
+            raw_joy_logged = 1;
+            const char *sn = game_profile()->short_name;
+            rt_log("input: 0 mapped gamepads, %d unmapped joystick(s) present (if using a 2.4GHz XInput dongle, try pad_backend = xinput in %s.ini)",
+                   nj, sn && *sn ? sn : "ns2");
+        }
+        SDL_free(jids);
+        return;
+    }
+    raw_joy_logged = 0;
+    if (!pad) select_active_pad(0, NULL);
 }
 
 // Under lock: the layout of the open gamepad, picked again when a setting or the gamepad changed; logs each change.
@@ -418,6 +518,7 @@ static void start(void) {
     binds_refresh();
     const char *e = cfg_get("TOTK_INPUT");
     if (e && !strcmp(e, "none")) { state = -1; rt_log("input: disabled (TOTK_INPUT=none)"); return; }
+    input_configure_sdl_hints();
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
     if (state == 1) test_pad_attach();
@@ -442,8 +543,20 @@ static void pick(int32_t *x, int32_t *y, int32_t kx, int32_t ky) {
 
 // Under lock, state 1: the open gamepad's inputs by position (pd[PAD_*] != 0 held); 0 without a connected gamepad.
 static int pad_physical(uint8_t pd[PAD_COUNT]) {
-    if ((!pad || !SDL_GamepadConnected(pad)) && plat_now_ns() / 1000000u >= next_scan) { next_scan = plat_now_ns() / 1000000u + RESCAN_MS; scan_pads(); }
+    uint64_t now = plat_now_ns() / 1000000u;
+    if (now >= next_scan || !pad || !SDL_GamepadConnected(pad)) {
+        next_scan = now + RESCAN_MS;
+        scan_pads();
+    }
     SDL_UpdateGamepads();
+    if (pad_count > 1 && (!pad || !pad_has_activity(pad))) {
+        for (int i = 0; i < pad_count; i++) {
+            if (i != active_pad && pad_has_activity(pads[i])) {
+                select_active_pad(i, "active input");
+                break;
+            }
+        }
+    }
     if (!pad || !SDL_GamepadConnected(pad)) return 0;
     for (int p = PAD_SOUTH; p < PAD_ZL; p++) pd[p] = SDL_GetGamepadButton(pad, pad_sdl[p]);
     pd[PAD_ZL] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > TRIGGER_ON;
@@ -462,6 +575,16 @@ static int pad_read(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, dead, sl);
     stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, dead, sr);
     return 1;
+}
+
+static volatile int32_t g_latest_sticks[4];   // atomic snapshot {lx, ly, rx, ry} for late-latched Frame Warp
+
+void input_latest_sticks(float *lx, float *ly, float *rx, float *ry) {
+    float inv = 1.0f / (float)STICK_MAX;
+    if (lx) *lx = (float)__atomic_load_n(&g_latest_sticks[0], __ATOMIC_RELAXED) * inv;
+    if (ly) *ly = (float)__atomic_load_n(&g_latest_sticks[1], __ATOMIC_RELAXED) * inv;
+    if (rx) *rx = (float)__atomic_load_n(&g_latest_sticks[2], __ATOMIC_RELAXED) * inv;
+    if (ry) *ry = (float)__atomic_load_n(&g_latest_sticks[3], __ATOMIC_RELAXED) * inv;
 }
 
 static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
@@ -515,6 +638,10 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     if (overlay) menu_perf_cycle();
     stick_bits(&b, sl[0], sl[1], B_SL_LEFT);
     stick_bits(&b, sr[0], sr[1], B_SR_LEFT);
+    __atomic_store_n(&g_latest_sticks[0], sl[0], __ATOMIC_RELAXED);
+    __atomic_store_n(&g_latest_sticks[1], sl[1], __ATOMIC_RELAXED);
+    __atomic_store_n(&g_latest_sticks[2], sr[0], __ATOMIC_RELAXED);
+    __atomic_store_n(&g_latest_sticks[3], sr[1], __ATOMIC_RELAXED);
     *buttons = b; *lx = sl[0]; *ly = sl[1]; *rx = sr[0]; *ry = sr[1];
 }
 

@@ -15,7 +15,7 @@ typedef struct { const char *lang; const char *const *text; } Row;
 #define LANG_NAMES \
     [UI_MENU_LANGNAME_EN] = "English", [UI_MENU_LANGNAME_JA] = "日本語", [UI_MENU_LANGNAME_FR] = "Français", \
     [UI_MENU_LANGNAME_DE] = "Deutsch", [UI_MENU_LANGNAME_IT] = "Italiano", [UI_MENU_LANGNAME_ES] = "Español", \
-    [UI_MENU_LANGNAME_NL] = "Nederlands", [UI_MENU_LANGNAME_RU] = "Русский", \
+    [UI_MENU_LANGNAME_NL] = "Nederlands", [UI_MENU_LANGNAME_PT_BR] = "Português (Brasil)", [UI_MENU_LANGNAME_RU] = "Русский", \
     [UI_MENU_LANGNAME_ZH_HANS] = "简体中文", [UI_MENU_LANGNAME_ZH_HANT] = "繁體中文", [UI_MENU_LANGNAME_KO] = "한국어"
 
 // SWKBD: TITLE, PROMPT, DEFAULT_NAME (at most 9 UTF-16 units, no '@' '%' '\'), OK, CANCEL, PAD_HINT.
@@ -36,8 +36,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_LOW] = "Low", [UI_MENU_RUMBLE_NORMAL] = "Normal", [UI_MENU_RUMBLE_STRONG] = "Strong",
     [UI_MENU_CONSOLE_MODE_DESC] = "Plays the game as on a docked Switch 2 (TV) or in handheld mode. The game picks its own resolution and detail for each mode.",
     [UI_MENU_FRAME_LIMIT_DESC] = "The game runs at 60 frames per second on the console. 30 halves the GPU load.",
-    [UI_MENU_MEMORY_MODE_DESC] = "How the GPU reads the game's memory. Import is fastest on discrete GPUs; Mirror copies modified ranges.",
-    [UI_MENU_MEMORY_IMPORT_REC] = "Import (recommended)",
+    [UI_MENU_MEMORY_MODE_DESC] = "How the GPU reads the game's memory. Auto (Mirror on discrete GPUs, Import on integrated GPUs) is fastest.",
+    [UI_MENU_MEMORY_IMPORT_REC] = "Import (iGPU / UMA)",
     [UI_MENU_GPU_DESC_RESTART] = "The graphics card that draws the game.",
     [UI_MENU_HINT_OK] = "OK", [UI_MENU_HINT_BACK] = "Back",
     [UI_MENU_THEME] = "Menu theme",
@@ -82,31 +82,42 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                 "more video memory and GPU time. A wider size (21:9) widens the camera's view and moves "
                                 "the HUD to the screen's corners; a taller one (16:10, Steam Deck) moves it to the top "
                                 "and bottom edges.",
-    [UI_MENU_RENDER_SCALE] = "3D render scale",
-    [UI_MENU_RENDER_SCALE_DESC] = "Size of the 3D scene relative to the game resolution; the game's FSR scales it to "
-                                  "that size. Above 100 % smooths jagged edges (supersampling) at a high GPU cost.",
-    [UI_MENU_RENDER_SCALE_GAME] = "Game (83 %)",
-    [UI_MENU_UPSCALER] = "Scaling to the window",
-    [UI_MENU_UPSCALER_DESC] = "How the picture is scaled when the window is larger than the game resolution. FSR keeps "
-                              "edges and detail sharper than bilinear.",
+    [UI_MENU_RENDER_SCALE] = "Render scale (UE5 TSR)",
+    [UI_MENU_RENDER_SCALE_DESC] = "Internal UE5 3D render resolution percentage (r.ScreenPercentage). Below 100% uses UE5 "
+                                  "Temporal Super Resolution for higher FPS; above 100% supersamples. Restart to apply.",
+    [UI_MENU_RENDER_SCALE_GAME] = "Game Default",
+    [UI_MENU_UPSCALER] = "Upscaler",
+    [UI_MENU_UPSCALER_DESC] = "Super resolution and scaling: AMD FSR 1.0 (default), AMD FSR 4 (4.1.2 ML — Windows, "
+                              "Linux & Steam Deck), AMD FSR 3.1 (temporal), NVIDIA Streamline DLSS 4/4.5 (RTX), "
+                              "Intel XeSS 2 (Windows), NVIDIA NIS, MAKO Scaler, Bilinear, or Off. Restart for temporal modes.",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_FSR3] = "AMD FSR 3.1",
     [UI_MENU_UPSCALER_FSR3_DESC] = "AMD FidelityFX Super Resolution 3.1 with decoupled temporal upscaling and frame pacing.",
     [UI_MENU_UPSCALER_BILINEAR] = "Bilinear",
     [UI_MENU_UPSCALE_PRESET] = "Upscaler quality preset",
-    [UI_MENU_UPSCALE_PRESET_DESC] = "Picks the 3D render scale for the upscaler: Quality 67 %, Balanced 58 %, "
-                                    "Performance 50 %, Ultra Performance 33 %, Native 100 %.",
+    [UI_MENU_UPSCALE_PRESET_DESC] = "Internal 3D render scale for DLSS, FSR 4, FSR 3.1, and XeSS: Native AA / DLAA (100%), "
+                                    "Ultra Quality (77%), Quality (67%), Balanced (58%), Performance (50%), Ultra Performance (33%). Restart.",
+    [UI_MENU_DLSS_MODEL] = "DLSS AI model",
+    [UI_MENU_DLSS_MODEL_DESC] = "NVIDIA Streamline DLSS neural model: Transformer 2 (DLSS 4.5 Preset M/L), Transformer "
+                                "(DLSS 4 Preset K), CNN (Preset F), or Auto.",
+    [UI_MENU_FSR4_MODEL] = "FSR 4 neural model",
+    [UI_MENU_FSR4_MODEL_DESC] = "AMD FSR 4.1.2 model selection: Auto (FP8 on RDNA 4, INT8 on RDNA 3/2, INT8 Lite on "
+                                "Steam Deck / non-AMD GPUs) or force INT8 Lite for faster handheld/iGPU inference. Restart.",
     [UI_MENU_FG_MODE] = "Frame Generation",
-    [UI_MENU_FG_MODE_DESC] = "Generates interpolated frames between rendered frames to multiply smoothness. "
-                             "Intel XeSS MFG, AMD FSR 3.1 FG, and Nodix MSM-FG provide GPU compute motion interpolation across hardware.",
+    [UI_MENU_FG_MODE_DESC] = "NVIDIA Streamline DLSS-G Multi-Frame Generation (RTX 40/50), AMD Native Vulkan FSR Frame Gen (4.0/3.1), Intel XeSS-FG (DX12 Interop), or Universal GPU Optical Flow (all Vulkan GPUs). Restart for DLSS-G.",
     [UI_MENU_FG_MULT] = "Frame Gen multiplier",
-    [UI_MENU_FG_MULT_DESC] = "Number of presented frames per rendered frame. 2x and 3x are universally supported across "
-                             "all Super Motion modes, and 4x/6x are supported via compute on modern GPUs.",
+    [UI_MENU_FG_MULT_DESC] = "Presented frames per rendered frame (2x = 120 FPS, 3x = 180 FPS, 4x = 240 FPS, 6x on RTX 50).",
     [UI_MENU_REFLEX] = "NVIDIA Reflex Low Latency",
-    [UI_MENU_REFLEX_DESC] = "Synchronises CPU simulation and GPU submission via VK_NV_low_latency2 to eliminate the "
-                            "render queue and minimize input lag.",
+    [UI_MENU_REFLEX_DESC] = "Synchronises CPU simulation and GPU submission via VK_NV_low_latency2 / Streamline Reflex "
+                            "to minimize input lag.",
     [UI_MENU_ANTILAG2] = "AMD Anti-Lag 2",
     [UI_MENU_ANTILAG2_DESC] = "Synchronises CPU frame pacing with GPU execution via VK_AMD_anti_lag to minimize click-to-photon "
-                              "latency on AMD Radeon GPUs.",
+                              "latency on AMD Radeon GPUs & Steam Deck.",
+    [UI_MENU_FRAMEWARP] = "Frame Warp (Reflex 2 — Experimental)",
+    [UI_MENU_FRAMEWARP_DESC] = "Experimental pure-Vulkan late camera reprojection (~0.09 ms at 4K) that works on NVIDIA, "
+                               "AMD, Intel, and Steam Deck. Off by default; enable only for testing.",
+    [UI_MENU_FRAMEWARP_MODE] = "Frame Warp mode (Experimental)",
+    [UI_MENU_FRAMEWARP_MODE_DESC] = "Which late-latched input drives experimental Frame Warp: Auto (mouse/camera), "
+                                    "Camera stick, Left stick, or Demo sweep.",
     [UI_MENU_XELL] = "Intel Xe Low Latency (XeLL)",
     [UI_MENU_XELL_DESC] = "Intel Xe Low Latency frame pacing for Intel Arc and Iris Xe graphics. Dynamically synchronizes "
                           "render dispatch and presentation to reduce click-to-photon latency.",
@@ -129,19 +140,72 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_LOW_LATENCY_DESC] = "Reduces render queue latency with NVIDIA Reflex, AMD Anti-Lag 2, or Intel XeLL.",
     [UI_MENU_FRAME_GEN] = "Frame generation",
     [UI_MENU_FRAME_GEN_DESC] = "Enables frame interpolation with Nodix Super Motion, FSR 3.1 FG, or XeSS Frame Generation.",
-    [UI_MENU_ASPECT] = "Fit picture to window",
-    [UI_MENU_ASPECT_DESC] = "When the window's shape differs from the game resolution's (a 16:9 picture on a 21:9 "
-                            "screen): keep the picture's shape with black bars, or stretch it over the window. "
-                            "This does not expand the camera's view.",
+    [UI_MENU_ASPECT] = "Aspect ratio",
+    [UI_MENU_ASPECT_DESC] = "Display aspect ratio: 16:9 (Fit), Auto (matches display), Window (fills any window shape "
+                            "Hor+/Vert+), native 21:9 Ultrawide, 32:9 Super Ultrawide (2160p renders 7680x2160), 16:10 "
+                            "(Steam Deck), or Stretch. Restart to change the shape.",
     [UI_MENU_ASPECT_FIT] = "Black bars", [UI_MENU_ASPECT_STRETCH] = "Stretch",
+    [UI_MENU_HUD_POSITION] = "HUD position",
+    [UI_MENU_HUD_POSITION_DESC] = "On non-16:9 shapes (Window / 21:9 / 32:9 / 16:10): keep the HUD in the centred 16:9 "
+                                  "area, or dock each piece to its screen edge or corner.",
     [UI_MENU_FOV] = "Field of view",
-    [UI_MENU_FOV_DESC] = "How much of the world the camera shows, in percent of the game's own. Game version 1.4.3 only.",
-    [UI_MENU_SHARPNESS] = "FSR sharpness",
-    [UI_MENU_SHARPNESS_DESC] = "Sharpening after FSR scaling; 0 turns it off.",
+    [UI_MENU_FOV_DESC] = "How much of the world the camera shows, in percent of the game's own.",
+    [UI_MENU_SHARPNESS] = "Upscaler sharpness",
+    [UI_MENU_SHARPNESS_DESC] = "Adaptive RCAS sharpening strength for FSR 4, FSR 3.1, FSR 1.0, NVIDIA NIS, and MAKO Scaler; 0 turns it off.",
     [UI_MENU_SMRS_SHARPNESS] = "Super Motion sharpness",
-    [UI_MENU_SMRS_SHARPNESS_DESC] = "Nodix SMRS spatial reconstruction and edge enhancement filter; 0 turns it off.",
+    [UI_MENU_SMRS_SHARPNESS_DESC] = "Spatial reconstruction and edge enhancement filter; 0 turns it off.",
     [UI_MENU_FG_FLOW] = "Optical flow sensitivity",
-    [UI_MENU_FG_FLOW_DESC] = "Motion vector interpolation smoothness for Super Motion & MFG.",
+    [UI_MENU_FG_FLOW_DESC] = "Motion-vector interpolation blend sensitivity for GPU Optical-Flow Frame Generation.",
+    [UI_MENU_HDR_GROUP] = "HDR",
+    [UI_MENU_HDR] = "HDR output",
+    [UI_MENU_HDR_DESC] = "Native HDR10: the game's own HDR renderer writes a 10-bit picture for your display's range. "
+                         "HDR must be on in the system's display settings.",
+    [UI_MENU_HDR_NO_DISPLAY] = "the display is not in HDR mode",
+    [UI_MENU_HDR_PEAK] = "Peak brightness",
+    [UI_MENU_HDR_PEAK_DESC] = "The brightest the display can show. Highlights are tone mapped to end here.",
+    [UI_MENU_HDR_PAPER] = "Paper white",
+    [UI_MENU_HDR_PAPER_DESC] = "Brightness of plain white surfaces in the 3D scene, and with it of the whole picture. "
+                               "203 is the HDR reference white.",
+    [UI_MENU_HDR_UI] = "Interface brightness",
+    [UI_MENU_HDR_UI_DESC] = "Brightness of white in the game's interface and in this menu.",
+    [UI_MENU_DLSS5_GROUP] = "DLSS 5",
+    [UI_MENU_DLSS5] = "Neural Rendering",
+    [UI_MENU_DLSS5_DESC] = "NVIDIA's DLSS 5 model reworks light and materials in the upscaled 3D scene. Needs your own "
+                           "nvngx_dlssnr.dll beside the game's executable, and DLSS, FSR 3/4 or XeSS as the upscaler.",
+    [UI_MENU_DLSS5_NO_FILE] = "nvngx_dlssnr.dll is not beside the executable",
+    [UI_MENU_DLSS5_NO_GPU] = "this GPU cannot run it",
+    [UI_MENU_DLSS5_NO_SR] = "needs DLSS, FSR 3/4 or XeSS (restart)",
+    [UI_MENU_DLSS5_FAILED] = "the driver or the model refused; see the log",
+    [UI_MENU_DLSS5_STYLE] = "Style",
+    [UI_MENU_DLSS5_STYLE_DESC] = "Default is the strongest, Natural keeps closer to the game's own tones, Cinematic is softer.",
+    [UI_MENU_DLSS5_PRESET] = "Model preset",
+    [UI_MENU_DLSS5_PRESET_DESC] = "Which of the library's models runs. Auto lets it choose.",
+    [UI_MENU_DLSS5_INTENSITY] = "Intensity",
+    [UI_MENU_DLSS5_INTENSITY_DESC] = "Overall strength. A change takes hold half a second after you stop moving the slider.",
+    [UI_MENU_DLSS5_STRUCTURE] = "Local structure",
+    [UI_MENU_DLSS5_STRUCTURE_DESC] = "How strongly the model works fine detail and surfaces.",
+    [UI_MENU_DLSS5_TONE] = "Local tone",
+    [UI_MENU_DLSS5_TONE_DESC] = "How strongly the model reworks local light and shade.",
+    [UI_MENU_STEREO_GROUP] = "Stereoscopic 3D",
+    [UI_MENU_STEREO] = "3D output",
+    [UI_MENU_STEREO_DESC] = "The game renders the scene twice, once for each eye. Side by side and over/under are for 3D TVs, "
+                            "projectors and headsets; LeiaSR is for glasses-free displays such as Acer SpatialLabs. "
+                            "Frame generation is off in 3D.",
+    [UI_MENU_STEREO_SBS] = "Side by side",
+    [UI_MENU_STEREO_OU] = "Over/under",
+    [UI_MENU_STEREO_LEIA] = "LeiaSR display",
+    [UI_MENU_STEREO_NO_RUNTIME] = "the SpatialLabs / LeiaSR software is missing or not running",
+    [UI_MENU_STEREO_NO_DISPLAY] = "the window is not on a LeiaSR display",
+    [UI_MENU_STEREO_NO_INTEROP] = "this graphics driver cannot share the picture with it",
+    [UI_MENU_STEREO_DEPTH] = "Depth",
+    [UI_MENU_STEREO_DEPTH_DESC] = "How far apart the two eyes' cameras are. Lower it if the background is hard to fuse.",
+    [UI_MENU_STEREO_CONV] = "Convergence",
+    [UI_MENU_STEREO_CONV_DESC] = "What appears at the depth of the screen. At 100 % it is Yoshi; lower values pull the screen "
+                                 "towards you and push the scene behind it, higher ones bring more of the scene out.",
+    [UI_MENU_STEREO_UI] = "Interface depth",
+    [UI_MENU_STEREO_UI_DESC] = "Moves the game's interface behind the screen (above 0) or in front of it (below 0).",
+    [UI_MENU_STEREO_SWAP] = "Swap eyes",
+    [UI_MENU_STEREO_SWAP_DESC] = "For displays that show the pictures to the wrong eyes: near and far look reversed.",
     [UI_MENU_COLOR] = "Colour",
     [UI_MENU_COLOR_PRESET] = "Colour profile",
     [UI_MENU_COLOR_PRESET_DESC] = "Sets the four values below. Vivid: more contrast and saturation, shadows opened a "
@@ -191,6 +255,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lower values make weak vibration stronger.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Vibrates the triggers of an Xbox controller too.",
+    [UI_MENU_PAD_BACKEND] = "Controller backend",
+    [UI_MENU_PAD_BACKEND_DESC] = "Which Windows driver API reads controllers (restart required). Choose XInput only if a 2.4GHz wireless dongle (such as GameSir Cyclone 2) is not detected.",
+    [UI_MENU_PAD_BACKEND_AUTO] = "Automatic", [UI_MENU_PAD_BACKEND_XINPUT] = "XInput only",
+    [UI_MENU_PAD_BACKEND_ALL] = "All backends",
     [UI_MENU_PAD_LAYOUT] = "Button layout",
     [UI_MENU_PAD_LAYOUT_DESC] = "Which button is A. Nintendo: the right one, as on a Switch. Xbox: the bottom one, as "
                                 "labelled on an Xbox controller (cross on a PlayStation controller). Automatic picks "
@@ -386,8 +454,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_LOW] = "Слабая", [UI_MENU_RUMBLE_NORMAL] = "Обычная", [UI_MENU_RUMBLE_STRONG] = "Сильная",
     [UI_MENU_CONSOLE_MODE_DESC] = "Режим консоли Switch 2: ТВ (док-станция) или портативный.",
     [UI_MENU_FRAME_LIMIT_DESC] = "Ограничение частоты кадров (на консоли — 60 к/с).",
-    [UI_MENU_MEMORY_MODE_DESC] = "Способ доступа GPU к памяти игры.",
-    [UI_MENU_MEMORY_IMPORT_REC] = "Импорт (рекомендуется)",
+    [UI_MENU_MEMORY_MODE_DESC] = "Способ доступа GPU к памяти игры. Авто (Зеркало на дискретных GPU, Импорт на встроенных) — быстрее всего.",
+    [UI_MENU_MEMORY_IMPORT_REC] = "Импорт (встроенные GPU / UMA)",
     [UI_MENU_GPU_DESC_RESTART] = "Видеокарта для отрисовки игры.",
     [UI_MENU_HINT_OK] = "OK", [UI_MENU_HINT_BACK] = "Назад",
     [UI_MENU_THEME] = "Тема меню",
@@ -444,10 +512,19 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_FSR3] = "AMD FSR 3.1",
     [UI_MENU_UPSCALER_FSR3_DESC] = "AMD FidelityFX Super Resolution 3.1 с раздельным масштабированием и генерацией кадров.",
     [UI_MENU_UPSCALER_BILINEAR] = "Билинейное",
+    [UI_MENU_DLSS_MODEL] = "Модель ИИ DLSS",
+    [UI_MENU_DLSS_MODEL_DESC] = "Нейросеть NVIDIA Streamline DLSS: Transformer 2 (DLSS 4.5), Transformer (DLSS 4), CNN или Авто.",
+    [UI_MENU_FRAMEWARP] = "Frame Warp (Reflex 2 — Эксп.)",
+    [UI_MENU_FRAMEWARP_DESC] = "Экспериментальная поздняя репроекция камеры на чистом Vulkan (NVIDIA, AMD, Intel, Steam Deck). По умолчанию выкл.",
+    [UI_MENU_FRAMEWARP_MODE] = "Режим Frame Warp (Эксп.)",
+    [UI_MENU_FRAMEWARP_MODE_DESC] = "Источник ввода для экспериментального Frame Warp: Авто, правый стик, левый стик или демо.",
     [UI_MENU_ASPECT] = "Подгонка картинки под окно",
-    [UI_MENU_ASPECT_DESC] = "Когда форма окна отличается от разрешения игры (картинка 16:9 на экране 21:9): сохранить "
-                            "форму картинки с чёрными полосами или растянуть её на всё окно. Обзор камеры не расширяется.",
+    [UI_MENU_ASPECT_DESC] = "Форма картинки: 16:9 (Fit), Auto (по экрану), Window (под окно Hor+/Vert+), 21:9, 32:9 "
+                            "(2160p — это 7680x2160), 16:10 или Stretch. Широкие форматы показывают больше мира по "
+                            "бокам. Смена формы — после перезапуска.",
     [UI_MENU_ASPECT_FIT] = "Чёрные полосы", [UI_MENU_ASPECT_STRETCH] = "Растянуть",
+    [UI_MENU_HUD_POSITION] = "Положение HUD",
+    [UI_MENU_HUD_POSITION_DESC] = "Для экранов не 16:9: оставить HUD в центре 16:9 или прижать элементы к краям и углам окна.",
     [UI_MENU_FOV] = "Поле зрения",
     [UI_MENU_FOV_DESC] = "Сколько мира показывает камера, в процентах от игрового. Только для версии игры 1.4.3.",
     [UI_MENU_SHARPNESS] = "Резкость FSR",
@@ -456,6 +533,55 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SMRS_SHARPNESS_DESC] = "Фильтр резкости и пространственной реконструкции Nodix SMRS; 0 выключает его.",
     [UI_MENU_FG_FLOW] = "Чувствительность оптического потока",
     [UI_MENU_FG_FLOW_DESC] = "Плавность интерполяции векторов движения для Super Motion и MFG.",
+    [UI_MENU_HDR_GROUP] = "HDR",
+    [UI_MENU_HDR] = "Вывод HDR",
+    [UI_MENU_HDR_DESC] = "Настоящий HDR10: собственный HDR-рендер игры выводит 10-битную картинку под диапазон экрана. "
+                         "HDR должен быть включён в настройках экрана системы.",
+    [UI_MENU_HDR_NO_DISPLAY] = "экран не в режиме HDR",
+    [UI_MENU_HDR_PEAK] = "Пиковая яркость",
+    [UI_MENU_HDR_PEAK_DESC] = "Наибольшая яркость экрана. Блики сжимаются до этого значения.",
+    [UI_MENU_HDR_PAPER] = "Яркость белого",
+    [UI_MENU_HDR_PAPER_DESC] = "Яркость белых поверхностей в 3D-сцене, а с ней и всей картинки. 203 — эталонный белый HDR.",
+    [UI_MENU_HDR_UI] = "Яркость интерфейса",
+    [UI_MENU_HDR_UI_DESC] = "Яркость белого в интерфейсе игры и в этом меню.",
+    [UI_MENU_DLSS5_GROUP] = "DLSS 5",
+    [UI_MENU_DLSS5] = "Нейрорендеринг",
+    [UI_MENU_DLSS5_DESC] = "Модель NVIDIA DLSS 5 перерабатывает свет и материалы 3D-сцены. Нужен ваш файл nvngx_dlssnr.dll "
+                           "рядом с исполняемым файлом игры и апскейлер DLSS, FSR 3/4 или XeSS.",
+    [UI_MENU_DLSS5_NO_FILE] = "нет nvngx_dlssnr.dll рядом с игрой",
+    [UI_MENU_DLSS5_NO_GPU] = "видеокарта не поддерживается",
+    [UI_MENU_DLSS5_NO_SR] = "нужен DLSS, FSR 3/4 или XeSS (перезапуск)",
+    [UI_MENU_DLSS5_FAILED] = "отказ драйвера или модели; см. журнал",
+    [UI_MENU_DLSS5_STYLE] = "Стиль",
+    [UI_MENU_DLSS5_STYLE_DESC] = "Default — самый сильный, Natural ближе к тонам игры, Cinematic — мягче.",
+    [UI_MENU_DLSS5_PRESET] = "Пресет модели",
+    [UI_MENU_DLSS5_PRESET_DESC] = "Какая из моделей библиотеки работает. Auto — выбор библиотеки.",
+    [UI_MENU_DLSS5_INTENSITY] = "Сила",
+    [UI_MENU_DLSS5_INTENSITY_DESC] = "Общая сила эффекта. Применяется через полсекунды после остановки ползунка.",
+    [UI_MENU_DLSS5_STRUCTURE] = "Локальная структура",
+    [UI_MENU_DLSS5_STRUCTURE_DESC] = "Насколько сильно модель работает с мелкими деталями и поверхностями.",
+    [UI_MENU_DLSS5_TONE] = "Локальный тон",
+    [UI_MENU_DLSS5_TONE_DESC] = "Насколько сильно модель меняет местный свет и тень.",
+    [UI_MENU_STEREO_GROUP] = "Стереоскопическое 3D",
+    [UI_MENU_STEREO] = "Вывод 3D",
+    [UI_MENU_STEREO_DESC] = "Игра рисует сцену дважды, отдельно для каждого глаза. Рядом и друг под другом — для 3D-телевизоров, "
+                            "проекторов и шлемов; LeiaSR — для экранов без очков, таких как Acer SpatialLabs. "
+                            "Генерация кадров в 3D отключена.",
+    [UI_MENU_STEREO_SBS] = "Рядом (SBS)",
+    [UI_MENU_STEREO_OU] = "Друг под другом (OU)",
+    [UI_MENU_STEREO_LEIA] = "Экран LeiaSR",
+    [UI_MENU_STEREO_NO_RUNTIME] = "программа SpatialLabs / LeiaSR не установлена или не запущена",
+    [UI_MENU_STEREO_NO_DISPLAY] = "окно не на экране LeiaSR",
+    [UI_MENU_STEREO_NO_INTEROP] = "драйвер видеокарты не может передать ей картинку",
+    [UI_MENU_STEREO_DEPTH] = "Глубина",
+    [UI_MENU_STEREO_DEPTH_DESC] = "Расстояние между камерами глаз. Уменьшите, если фон двоится.",
+    [UI_MENU_STEREO_CONV] = "Сведение",
+    [UI_MENU_STEREO_CONV_DESC] = "Что находится на глубине экрана. При 100 % это Йоши; меньше — сцена уходит за экран, "
+                                 "больше — выступает из него.",
+    [UI_MENU_STEREO_UI] = "Глубина интерфейса",
+    [UI_MENU_STEREO_UI_DESC] = "Сдвигает интерфейс игры за экран (больше 0) или перед ним (меньше 0).",
+    [UI_MENU_STEREO_SWAP] = "Поменять глаза",
+    [UI_MENU_STEREO_SWAP_DESC] = "Если экран показывает картинки не тем глазам: близкое и далёкое поменялись местами.",
     [UI_MENU_COLOR] = "Цвет",
     [UI_MENU_COLOR_PRESET] = "Цветовой профиль",
     [UI_MENU_COLOR_PRESET_DESC] = "Задаёт четыре значения ниже. «Яркий»: больше контраста и насыщенности, тени немного "
@@ -505,6 +631,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Чем ниже значение, тем сильнее слабая вибрация.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Вибрация триггеров (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Вибрация и в триггерах контроллера Xbox.",
+    [UI_MENU_PAD_BACKEND] = "Драйвер контроллера",
+    [UI_MENU_PAD_BACKEND_DESC] = "Какой API Windows читает геймпады (нужен перезапуск). Выберите «Только XInput», если 2.4 ГГц-донгл не определяется.",
+    [UI_MENU_PAD_BACKEND_AUTO] = "Автоматически", [UI_MENU_PAD_BACKEND_XINPUT] = "Только XInput",
+    [UI_MENU_PAD_BACKEND_ALL] = "Все драйверы",
     [UI_MENU_PAD_LAYOUT] = "Раскладка кнопок",
     [UI_MENU_PAD_LAYOUT_DESC] = "Какая кнопка работает как A. Nintendo: правая, как на Switch. Xbox: нижняя, как "
                                 "подписано на контроллере Xbox (крест на контроллере PlayStation). Автоматически: "

@@ -118,6 +118,8 @@ static void null_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
     (void)t, (void)crop, (void)at_ns;
     __atomic_fetch_add(&gfx_counters.frames, 1, __ATOMIC_RELAXED);
 }
+__attribute__((weak)) void gfx_frame_start(void) {}
+__attribute__((weak)) void gfx_frame_end_sim(void) {}
 
 static void null_finish(void) {}
 

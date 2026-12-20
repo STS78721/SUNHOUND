@@ -255,6 +255,7 @@ void movie_tick(Cpu *c);                                   // at every present, 
                                                            // decoded movie frames over when due, signals their events
 // ---- game resolution (resolution.c): TOTK_OUTPUT_RES, TOTK_RENDER_SCALE
 uint64_t res_heap_extra_bytes(void);                       // added to the application pool (mem_init), 2 MiB steps
+uint64_t vk_vram_bytes_early(void);                       // the GPU's video memory before vk_init; 0 = unknown (vk_device.c)
 uint64_t res_heap_extra_kib(void);                         // added to the HeapDef texture heap and its parent; 0 = none
 int res_heapdef_build(const void *in, size_t n, void **out, size_t *out_n);   // the HeapDef table (.byml.zs) with
                                                            // the grown heaps, malloc'd; 0 = cannot (logged)
@@ -267,6 +268,8 @@ int res_wants_wide_overlay(const unsigned out[2]);         // not 16:9 on a game
 void res_wanted(unsigned out[2]);                          // the output size TOTK_OUTPUT_RES asks for
 void res_display_size(unsigned out[2]);                    // size reported to oe/vi (crop / RESOLUTION / docked)
 void res_fov_live(void);                                   // TOTK_FOV to the camera (set fov); on a settings change
+void ue5_cvar_set(Cpu *c, const char *name, const char *val);   // an Unreal Engine 5 console variable, on a guest
+                                                           // thread; the guest registers are kept
 void res_apply_live(void);                                 // universal NS2 live resolution / mode sync on present
 void res_record_game_surface(uint32_t win_w, uint32_t win_h, int cx, int cy, int cw, int ch);
 void res_live_snapshot(unsigned win_sz[2], unsigned crop_sz[2], unsigned out_tgt[2], int *handheld);
@@ -340,3 +343,4 @@ int probe_vkclear(void);                                                  // vk_
 int probe_movie(void);                                     // movie_probe.c: host VP9 movie::Decoder on one RomFS movie
 int vk_pipeline_prepare_shaders(void);                     // vk_pipeline.c: --prepare-shaders (tools/prepare_shaders.py)
 int vk_pipeline_warm_shaders(void);                        // vk_pipeline.c: --warm-shaders (tools/build_game.py)
+int vk_pipeline_print_shader_host(void);                   // vk_pipeline.c: --print-shader-host (direct in-process prewarm)

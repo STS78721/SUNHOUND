@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#version 450
+// NVIDIA Image Scaling (NIS) style directional 6-tap edge-aware spatial upscaler + directional adaptive sharpening.
+// Pure Vulkan compute shader: works on NVIDIA RTX/GTX as well as AMD and Intel GPUs with zero external DLLs.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, rgba16f) uniform writeonly image2D dst;
+layout(push_constant) uniform P {
+    ivec2 src_off;
+    ivec2 src_size;
+    ivec2 dst_size;
+    float sharpness;   // 0..1
+    float limit;       // largest value a channel may end at: 1, or the peak of an HDR picture
+} pc;
+
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+vec3 clean(vec3 c) { return any(isnan(c)) ? vec3(0.0) : clamp(c, vec3(0.0), vec3(1.0)); }
+
+vec3 sample_crop(vec2 lp, vec2 full_inv) {
+    vec2 p = clamp(lp, vec2(0.5), vec2(pc.src_size) - vec2(0.5)) + vec2(pc.src_off);
+    return clean(textureLod(src, p * full_inv, 0.0).rgb);
+}
+
+vec3 fetch_crop(ivec2 lp) {
+    ivec2 c = clamp(lp, ivec2(0), pc.src_size - 1) + pc.src_off;
+    return clean(texelFetch(src, clamp(c, ivec2(0), textureSize(src, 0) - 1), 0).rgb);
+}
+
+// 4-tap Lanczos-2 weights for subpixel phase f in [0, 1]
+vec4 lanczos2_w(float f) {
+    const float PI = 3.14159265359;
+    float d0 = 1.0 + f;
+    float d1 = f;
+    float d2 = 1.0 - f;
+    float d3 = 2.0 - f;
+    vec4 d = vec4(d0, d1, d2, d3);
+    vec4 pd = PI * d;
+    vec4 s1 = sin(pd) / max(pd, vec4(1e-5));
+    vec4 s2 = sin(pd * 0.5) / max(pd * 0.5, vec4(1e-5));
+    vec4 w = s1 * s2;
+    w = mix(w, vec4(1.0), lessThan(d, vec4(1e-4)));
+    return w / (w.x + w.y + w.z + w.w);
+}
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.dst_size))) return;
+    const vec2 fullInv = 1.0 / vec2(textureSize(src, 0));
+    const vec2 sPos = (vec2(g) + vec2(0.5)) * vec2(pc.src_size) / vec2(pc.dst_size) - vec2(0.5);
+    const ivec2 b = ivec2(floor(sPos));
+    const vec2 f = fract(sPos);
+
+    // 4x4 neighborhood lumas for NIS-style directional structure tensor (edge orientation + anisotropy)
+    vec3 c00 = fetch_crop(b);
+    vec3 c10 = fetch_crop(b + ivec2(1, 0));
+    vec3 c01 = fetch_crop(b + ivec2(0, 1));
+    vec3 c11 = fetch_crop(b + ivec2(1, 1));
+    vec3 cm0 = fetch_crop(b + ivec2(-1, 0));
+    vec3 c20 = fetch_crop(b + ivec2(2, 0));
+    vec3 c0m = fetch_crop(b + ivec2(0, -1));
+    vec3 c02 = fetch_crop(b + ivec2(0, 2));
+    vec3 c1m = fetch_crop(b + ivec2(1, -1));
+    vec3 c12 = fetch_crop(b + ivec2(1, 2));
+    vec3 cm1 = fetch_crop(b + ivec2(-1, 1));
+    vec3 c21 = fetch_crop(b + ivec2(2, 1));
+
+    float l00 = luma(c00), l10 = luma(c10), l01 = luma(c01), l11 = luma(c11);
+    float gx = (l10 - l00) + (l11 - l01) + 0.5 * ((luma(c20) - luma(cm0)) + (luma(c21) - luma(cm1)));
+    float gy = (l01 - l00) + (l11 - l10) + 0.5 * ((luma(c02) - luma(c0m)) + (luma(c12) - luma(c1m)));
+    float gMag = sqrt(gx * gx + gy * gy);
+    float edgeWeight = smoothstep(0.03, 0.28, gMag);
+
+    // 1. Separable 4x4 Lanczos-2 reconstruction (folded into 9 bilinear taps)
+    vec4 wx = lanczos2_w(f.x);
+    vec4 wy = lanczos2_w(f.y);
+    vec3 sx = vec3(wx.x, wx.y + wx.z, wx.w);
+    vec3 sy = vec3(wy.x, wy.y + wy.z, wy.w);
+    vec3 px = vec3(float(b.x - 1), float(b.x) + wx.z / max(sx.y, 1e-5), float(b.x + 2)) + vec3(0.5);
+    vec3 py = vec3(float(b.y - 1), float(b.y) + wy.z / max(sy.y, 1e-5), float(b.y + 2)) + vec3(0.5);
+    vec3 iso =
+        sample_crop(vec2(px.x, py.x), fullInv) * (sx.x * sy.x) +
+        sample_crop(vec2(px.y, py.x), fullInv) * (sx.y * sy.x) +
+        sample_crop(vec2(px.z, py.x), fullInv) * (sx.z * sy.x) +
+        sample_crop(vec2(px.x, py.y), fullInv) * (sx.x * sy.y) +
+        sample_crop(vec2(px.y, py.y), fullInv) * (sx.y * sy.y) +
+        sample_crop(vec2(px.z, py.y), fullInv) * (sx.z * sy.y) +
+        sample_crop(vec2(px.x, py.z), fullInv) * (sx.x * sy.z) +
+        sample_crop(vec2(px.y, py.z), fullInv) * (sx.y * sy.z) +
+        sample_crop(vec2(px.z, py.z), fullInv) * (sx.z * sy.z);
+
+    // 2. Directional 6-tap filter aligned along the detected edge tangent (anti-aliased diagonal reconstruction)
+    vec2 center = sPos + vec2(0.5);
+    vec2 dir = (gMag > 1e-4) ? vec2(-gy, gx) / gMag : vec2(1.0, 0.0);
+    vec3 dirColor =
+        0.34 * sample_crop(center, fullInv) +
+        0.24 * (sample_crop(center + dir * 0.75, fullInv) + sample_crop(center - dir * 0.75, fullInv)) +
+        0.09 * (sample_crop(center + dir * 1.50, fullInv) + sample_crop(center - dir * 1.50, fullInv));
+
+    vec3 lo = min(min(c00, c10), min(c01, c11));
+    vec3 hi = max(max(c00, c10), max(c01, c11));
+    vec3 base = mix(clamp(iso, lo, hi), clamp(dirColor, lo, hi), edgeWeight * 0.45);
+
+    // 3. NIS adaptive directional sharpening (perpendicular to edge, clamped to prevent ringing halos)
+    if (pc.sharpness > 0.001) {
+        vec2 perp = vec2(dir.y, -dir.x);
+        vec3 pA = sample_crop(center + perp, fullInv);
+        vec3 pB = sample_crop(center - perp, fullInv);
+        vec3 tA = sample_crop(center + dir, fullInv);
+        vec3 tB = sample_crop(center - dir, fullInv);
+        float cL = luma(base);
+        float dPerp = cL - 0.5 * (luma(pA) + luma(pB));
+        float dTang = cL - 0.5 * (luma(tA) + luma(tB));
+        float localRange = max(luma(hi) - luma(lo), 0.001);
+        // Attenuate sharpening in very flat noise regions and extreme binary contrast edges
+        float flatGate = smoothstep(0.015, 0.08, localRange);
+        float limit = mix(0.06, 0.16, pc.sharpness) * flatGate;
+        float delta = (dPerp * (0.75 + 0.45 * edgeWeight) + dTang * 0.25) * (pc.sharpness * 1.35);
+        delta = clamp(delta, -limit, limit);
+        base = clamp(base + vec3(delta), vec3(0.0), vec3(1.0));
+    }
+
+    imageStore(dst, g, vec4(clamp(base, vec3(0.0), vec3(pc.limit)), 1.0));
+}

@@ -21,6 +21,9 @@ enum {
     GAME_QUIRK_UE5_CVAR_RES     = 1u << 8, // Drive NS2_RESOLUTION via UE5 console variables (r.SetRes, DynamicRes, ScreenPercentage)
     GAME_QUIRK_UE5_NO_HANG_DETECTOR = 1u << 9, // Disable UE5 FThreadHeartBeat watchdog (prevents 25s false kills during PC shader compile)
     GAME_QUIRK_VGAME_CVAR_RES   = 1u << 10, // Drive NS2_RESOLUTION & native AA via engine config getter (f_700b6ac800)
+    GAME_QUIRK_UE5_HDR          = 1u << 11, // UE5 HDR10/PQ output cvar hooks
+    GAME_QUIRK_UE5_STEREO       = 1u << 12, // UE5 stereo projection hooks
+    GAME_QUIRK_SWKBD_SDK205     = 1u << 13, // SDK 20.5+ swkbd ShowKeyboardArg struct layout (0x518)
 };
 
 typedef struct {

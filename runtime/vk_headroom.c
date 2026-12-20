@@ -55,14 +55,22 @@ const VmaDeviceMemoryCallbacks *vk_headroom_callbacks(void) {
 
 static VkDeviceSize block_size(const VkCtx *c, uint32_t type) {
     VkDeviceSize heap = c->mem_props.memoryHeaps[c->mem_props.memoryTypes[type].heapIndex].size;
-    return heap <= HR_SMALL_HEAP ? heap / 8 : 256ull << 20;   // VMA's default preferredLargeHeapBlockSize
+    VkDeviceSize large = (c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
+                          c->device_local_mib > 0 && c->device_local_mib <= 6144)
+                             ? (64ull << 20)
+                             : (256ull << 20);
+    return heap <= HR_SMALL_HEAP ? heap / 8 : large;
 }
 
 static int room(const VkCtx *c, uint32_t type, VkDeviceSize block) {
     VmaBudget b[VK_MAX_MEMORY_HEAPS];
     vmaGetHeapBudgets(c->vma, b);
     const VmaBudget *h = &b[c->mem_props.memoryTypes[type].heapIndex];
-    return h->budget && h->usage + 2 * block <= h->budget / 100 * 85;
+    uint64_t pct = (c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
+                    c->device_local_mib > 0 && c->device_local_mib <= 6144)
+                       ? 75u
+                       : 85u;
+    return h->budget && h->usage + 2 * block <= h->budget / 100 * pct;
 }
 
 static void drop_anchor(const VkCtx *c, uint32_t type) {
@@ -127,6 +135,19 @@ void vk_headroom_stop(void) {
 
 void vk_headroom_start(void) {
     if (!H.on || H.started) return;
+    const VkCtx *c = vk_ctx();
+    if (c && c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && !cfg_get("TOTK_VRAM_HEADROOM")) {
+        H.on = 0;
+        rt_log("vk: headroom: off on integrated/UMA GPU (TOTK_VRAM_HEADROOM=1 forces it on)");
+        return;
+    }
+    if (c && c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && c->device_local_mib > 0 &&
+        c->device_local_mib <= 4608 && !cfg_get("TOTK_VRAM_HEADROOM")) {
+        H.on = 0;
+        rt_log("vk: headroom: off on <= 4.5 GiB discrete GPU (%llu MiB VRAM; TOTK_VRAM_HEADROOM=1 forces it on)",
+               (unsigned long long)c->device_local_mib);
+        return;
+    }
     plat_mutex_init(&H.lock);
     plat_event_init(&H.ev, 0, 0);
     if (!plat_thread_spawn(headroom_main, NULL, "vk headroom", 0)) {
@@ -136,5 +157,5 @@ void vk_headroom_start(void) {
     }
     H.started = 1;
     rt_log("vk: headroom: the next VMA block of each memory type in use is allocated on a background thread "
-           "(NS2_VRAM_HEADROOM=0 turns it off)");
+           "(TOTK_VRAM_HEADROOM=0 turns it off)");
 }

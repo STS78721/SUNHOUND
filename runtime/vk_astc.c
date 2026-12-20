@@ -571,8 +571,10 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     VkQueryPool tpool = t_pool;
     plat_mutex_unlock(&t_lock);
     if (whole >= 0) vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tpool, 2 * (uint32_t)whole);
-    VkBufferImageCopy *copies = calloc((size_t)n, sizeof *copies);
-    VkBufferCopy *bcp = calloc((size_t)n, sizeof *bcp);
+    VkBufferImageCopy copies_stk[128];
+    VkBufferCopy bcp_stk[128];
+    VkBufferImageCopy *copies = n <= 128 ? copies_stk : calloc((size_t)n, sizeof *copies);
+    VkBufferCopy *bcp = n <= 128 ? bcp_stk : calloc((size_t)n, sizeof *bcp);
     if (!copies || !bcp) rt_fatal("vk: out of memory (ASTC regions)");
     VkDeviceSize rb_off = 0;
     int chunks = 0;
@@ -629,7 +631,8 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
         vk_astc_time_summary();
     }
     n_dispatch += (uint64_t)n;
-    free(copies), free(bcp);
+    if (copies != copies_stk) free(copies);
+    if (bcp != bcp_stk) free(bcp);
     vk_defer_buffer(sb, sa);
     return 1;
 }
@@ -729,9 +732,12 @@ int vk_deswizzle_upload(VkCommandBuffer cb, VkBuffer src_bl, const VkBlRegion *r
         return 0;
     }
     VkBuffer tab = astc_bw ? ensure_tables_uploaded(cb) : VK_NULL_HANDLE;
-    VkBufferImageCopy *copies = calloc((size_t)n, sizeof *copies);
-    VkBufferCopy *bcp = calloc((size_t)n, sizeof *bcp);
-    VkAstcRegion *ar = astc_bw ? calloc((size_t)n, sizeof *ar) : NULL;
+    VkBufferImageCopy copies_stk[128];
+    VkBufferCopy bcp_stk[128];
+    VkAstcRegion ar_stk[128];
+    VkBufferImageCopy *copies = n <= 128 ? copies_stk : calloc((size_t)n, sizeof *copies);
+    VkBufferCopy *bcp = n <= 128 ? bcp_stk : calloc((size_t)n, sizeof *bcp);
+    VkAstcRegion *ar = !astc_bw ? NULL : n <= 128 ? ar_stk : calloc((size_t)n, sizeof *ar);
     if (!copies || !bcp || (astc_bw && !ar)) rt_fatal("vk: out of memory (deswizzle regions)");
 
     int chunks = 0;
@@ -803,7 +809,9 @@ int vk_deswizzle_upload(VkCommandBuffer cb, VkBuffer src_bl, const VkBlRegion *r
     n_gob_dispatch += (uint64_t)n;
     n_gob_bytes += total_bl;
     if (astc_bw) n_dispatch += (uint64_t)n;
-    free(ar), free(copies), free(bcp);
+    if (ar && ar != ar_stk) free(ar);
+    if (copies != copies_stk) free(copies);
+    if (bcp != bcp_stk) free(bcp);
     vk_defer_buffer(sb, sa);
     return 1;
 }

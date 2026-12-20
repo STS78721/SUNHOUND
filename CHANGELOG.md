@@ -1,3 +1,11 @@
+## 0.4.0 — Full Multi-Vendor Upscaling & Frame Generation Stack, Zero-Copy RomFS & Mission 1 Stability
+
+- **Full Multi-Vendor Upscaling Stack:** Added **NVIDIA DLSS 4 / 4.5** (DLAA through Ultra Performance + Transformer AI model presets), **AMD FSR 4 (4.1.2 ML) & FSR 3.1 (3.1.6)**, **Intel XeSS 2**, **NVIDIA Image Scaling (NIS)**, and **MAKO Spatial Scaler** alongside **AMD FSR 1.0**, all exposed in both the F1 Menu and `StarFoxLauncher.exe` with automatic GPU runtime detection.
+- **Full Multi-Vendor Frame Generation & Low Latency:** Added **NVIDIA DLSS Frame Generation & Multi-Frame Generation (2×/3×/4×/6×)** with tear-free `FIFO` VRR-ceiling Reflex pacing, **AMD Native Vulkan FSR Frame Generation**, **Intel XeSS Frame Generation + XeLL**, **Universal GPU Compute Optical-Flow Frame Generation (2×/3×/4×)**, **NVIDIA Reflex**, **AMD Anti-Lag 2**, and opt-in **Experimental Frame Warp**.
+- **Zero-Copy RomFS Storage (`TOTKRFS2` & `TOTKRFS3`):** Added direct in-place reading for both `.nup` dumps and unpacked loose `romfs/` directories without duplicating game assets into `romfs_packed/`, while retaining full backward compatibility with existing packed installs.
+- **Mission 1 Stability & Bloom/Lighting Accuracy:** Added guarded GPU memory/snapshot teardown to eliminate Mission 1 unload/transition crashes, plus `NoContraction`/FMZ and `IABS` shader fixes for cleaner bloom and lighting across NVIDIA, AMD, and Intel GPUs.
+- **Display, Vulkan 1.4 & CPU Compatibility:** Switched clean default present mode to tear-free **`FIFO`** (V-Sync ON), added 3-mode **Windowed / Fullscreen / Borderless (DWM-Safe)** support with automatic Windows 11 virtual-display protection, enabled Vulkan 1.4 fast-paths with ReBAR/non-ReBAR safety, compiled the prebuilt runtime for universal **`x86-64-v2` (SSE4.2)** CPUs, and upgraded `StarFoxLauncher.exe` to a pure-Rust zero-PowerShell self-updater.
+
 ## 0.3.0 — 100% Pure-Rust Pipeline & Auto-Updating Launcher
 
 - **100% Pure-Rust SM86 Shader Compiler (`st-sm86-spirv`):** Replaced the legacy C#/.NET shader translator with a native Rust Ampere SM86 → Vulkan 1.3 SPIR-V compiler (`bin/ns2_xlate.exe`), removing all `.NET` dependencies while keeping full visual and performance parity.
