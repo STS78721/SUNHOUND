@@ -15,7 +15,7 @@ Architecture:
     run cleanly on SteamOS / Steam Deck (Gaming Mode & Desktop Mode) and modern Linux distros.
   - Builds libstarfoxrt.a WITHOUT requiring copyrighted game files or generated/.
   - Runs Zero-Fault gates before packing: strict allowlist + check_content, 0 Python / 0 .NET check,
-    title.json <-> expected-sunhound.json module & version parity, readelf glibc floor + libSDL3.so.0
+    title.json <-> expected-starfox102.json module & version parity, readelf glibc floor + libSDL3.so.0
     DT_NEEDED audit, isolated env -i CLI & ns2_xlate --probe-nvn2-c0 & AppRun --selftest smokes,
     and a full synthetic C + libstarfoxrt.a link gate using the AppImage's own Clang + pruned Sniper sysroot.
 """
@@ -648,7 +648,7 @@ def build_runtime_lib(appdir: Path, llvm: Path, sysroot: Path, ninja: Path, work
             ROOT / "tools" / "build_game.py",
             "--make-runtime-lib",
             "--version", "starfox102",
-            "--expected", ROOT / "tools" / "data" / "expected-sunhound.json",
+            "--expected", ROOT / "tools" / "data" / "expected-starfox102.json",
             "--out", rtbuild,
             "--toolchain", llvm,
             "--sysroot", sysroot,
@@ -811,7 +811,7 @@ def stage_sources_and_assets(appdir: Path, sysroot: Path, dl_dir: Path, work_dir
 
     data_dst = appdir / "tools" / "data"
     data_dst.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / "tools" / "data" / "expected-sunhound.json", data_dst / "expected-sunhound.json")
+    shutil.copy2(ROOT / "tools" / "data" / "expected-starfox102.json", data_dst / "expected-starfox102.json")
     warm_route = ROOT / "tools" / "data" / "starfox_warm_route.txt"
     if warm_route.is_file():
         shutil.copy2(warm_route, data_dst / warm_route.name)
@@ -1046,7 +1046,7 @@ def verify_appdir(appdir: Path, ver: str, work_dir: Path) -> None:
         sys.exit("AppDir validation FAILED:\n" + "\n".join(bad[:50]))
     print(f"verify_appdir: {file_count} files passed 0-Python/0-.NET allowlist + check_content.")
 
-    # 2. Required files + title.json <-> expected-sunhound.json <-> ns2_xlate.id parity
+    # 2. Required files + title.json <-> expected-starfox102.json <-> ns2_xlate.id parity
     for req in (
         "AppRun",
         "StarFoxLauncher",
@@ -1069,13 +1069,13 @@ def verify_appdir(appdir: Path, ver: str, work_dir: Path) -> None:
         "llvm/bin/clang",
         "llvm/sysroot/lib64/ld-linux-x86-64.so.2",
         "recomp/patches-starfox102.txt",
-        "tools/data/expected-sunhound.json",
+        "tools/data/expected-starfox102.json",
     ):
         if not (appdir / req).exists():
             sys.exit(f"Missing required staged file: {req}")
 
     tjson = json.loads((appdir / "title.json").read_text(encoding="utf-8"))
-    exp = json.loads((appdir / "tools" / "data" / "expected-sunhound.json").read_text(encoding="utf-8"))
+    exp = json.loads((appdir / "tools" / "data" / "expected-starfox102.json").read_text(encoding="utf-8"))
     if str(tjson.get("port_version")) != ver or str(exp.get("port_version")) != ver:
         sys.exit(f"Version parity FAILED: title.json={tjson.get('port_version')} expected={exp.get('port_version')} ver={ver}")
     exp_mods = sorted(k for k in exp.get("exefs_sha256", {}) if k not in {"rtld", "main.npdm"})
