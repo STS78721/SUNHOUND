@@ -1,0 +1,25 @@
+name: Feature request
+description: Something SteelTemple Star Fox does not do yet, or an improvement to how it works.
+labels: [enhancement]
+body:
+  - type: checkboxes
+    id: duplicates
+    attributes:
+      label: Existing issues
+      options:
+        - label: I [searched open and closed issues](https://github.com/STS78721/SUNHOUND/issues?q=is%3Aissue) for this request.
+          required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: What you want and why
+    validations:
+      required: true
+  - type: dropdown
+    id: help
+    attributes:
+      label: Would you work on it?
+      options:
+        - "Yes, I would like to send a pull request"
+        - "I can help test it"
+        - "No"

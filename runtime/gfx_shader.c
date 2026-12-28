@@ -1046,10 +1046,22 @@ static void add_res(GfxShader *s, int kind, const char *o, const char *e) {
     r->separate = sep && *sep == 't';
     r->slot = (int16_t)handle_slot(kind, r->cbuf_slot, handle, r->separate);
     if (s->has_c0 && (r->cbuf_slot <= 0 || r->cbuf_slot == 2)) {   // NVN 2 compute: packed-bank handles, 8 bytes each
-        int bytes = (handle & 0x3fff) * 4, at = (int)nvn2_c0_part(&s->c0, kind == GFX_RES_IMG ? 4 : 3);
-        int n = kind == GFX_RES_IMG ? s->c0.images : s->c0.textures;
-        r->slot = (int16_t)(bytes >= at && bytes < at + 8 * n && (bytes - at) % 8 == 0 ? (bytes - at) / 8 : -1);
-        if (kind == GFX_RES_IMG && r->slot < 0 && s->c0.images == 1) r->slot = 0;
+        if (r->raw_handle >> 28) {
+            r->slot = -1;
+        } else {
+            int bytes = (handle & 0x3fff) * 4;
+            int at = (int)nvn2_c0_part(&s->c0, kind == GFX_RES_IMG ? 4 : r->separate ? 6 : 3);
+            int n = kind == GFX_RES_IMG ? s->c0.images : r->separate ? s->c0.sep_textures : s->c0.textures;
+            r->slot = (int16_t)(bytes >= at && bytes < at + 8 * n && (bytes - at) % 8 == 0 ? (bytes - at) / 8 : -1);
+            if (kind == GFX_RES_TEX && r->slot < 0 && !r->separate) {
+                int sat = (int)nvn2_c0_part(&s->c0, 6), iat = (int)nvn2_c0_part(&s->c0, 4);
+                if (bytes >= sat && bytes < sat + 8 * s->c0.sep_textures && (bytes - sat) % 8 == 0)
+                    r->slot = (int16_t)((bytes - sat) / 8);
+                else if (bytes >= iat && bytes < iat + 8 * s->c0.images && (bytes - iat) % 8 == 0 && r->raw_cbuf < 0)
+                    r->raw_cbuf = 0;   // image slot read as texture (e.g. TXQ/TLD): resolve ex->img via c[0]
+            }
+            if (kind == GFX_RES_IMG && r->slot < 0 && s->c0.images == 1) r->slot = 0;
+        }
     }
 }
 
@@ -1286,6 +1298,22 @@ static int reflect(GfxShader *s, int flags) {
                 dst[i] = (uint8_t)v;
                 while (isspace((unsigned char)*q)) q++;
                 if (*q++ != (i + 1 == n ? ']' : ',')) return 0;
+            }
+        }
+        const char *c0_sep = json_member(js, end, "c0_sep");
+        if (c0_sep == end) return 0;
+        if (c0_sep) {
+            if (*c0_sep != '[') return 0;
+            char *q = (char *)c0_sep + 1;
+            uint8_t *dst = &s->c0.sep_textures;
+            for (int i = 0; i < 2; i++) {
+                while (isspace((unsigned char)*q)) q++;
+                if (!isdigit((unsigned char)*q)) return 0;
+                unsigned long v = strtoul(q, &q, 10);
+                if (v > 255) return 0;
+                dst[i] = (uint8_t)v;
+                while (isspace((unsigned char)*q)) q++;
+                if (*q++ != (i == 1 ? ']' : ',')) return 0;
             }
         }
         if (!nvn2_c0_valid(&s->c0, NVN2_C0_BYTES)) return 0;
@@ -1724,6 +1752,7 @@ static size_t build_request(char *o0, const char *hex, const char *stage, const 
                          GFX_STORAGE_CANDIDATES_VERSION, lay[4], lay[5], lay[6], lay[7]);
             for (int i = 0; i < NVN2_ROOT_TABLES; i++) o += sprintf(o, "%s%u", i ? "," : "", lay[12 + i]);
             o += sprintf(o, "]");
+            if (lay[20] || lay[21]) o += sprintf(o, ",\"c0_sep\":[%u,%u]", lay[20], lay[21]);
         }
     }
     /* Control byte +0x718 of a fragment shader: early fragment tests (the NVN driver's early-Z-force, MacNativeGames
@@ -2568,6 +2597,8 @@ static GfxShader *prepared_load(int stage, const uint8_t *control, const uint8_t
         s->c0.ubos = control[0xb1];
         s->c0.ssbos = control[0xb2];
         s->c0.textures = control[0xb3];
+        s->c0.sep_textures = control[0xb4];
+        s->c0.sep_samplers = control[0xb5];
         memcpy(s->c0.roots, control + 0xa9, NVN2_ROOT_TABLES);
         if (nvn2_c0_valid(&s->c0, NVN2_C0_BYTES)) s->has_c0 = 1;
     }

@@ -115,12 +115,25 @@ static Arena *arena_get(uint64_t need) {
     a->size = need < ARENA_MIN ? ARENA_MIN : (need + (1u << 20) - 1) & ~(uint64_t)((1u << 20) - 1);
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = a->size,
                              .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
-    // Device-local through the BAR when the device has it (the GPU reads constants on every draw), else host memory.
-    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
-                                  .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                           VMA_ALLOCATION_CREATE_MAPPED_BIT};
+    // Device-local through the BAR only when the GPU exposes full ReBAR (>= 512 MiB) or is UMA;
+    // on 214-256 MiB non-ReBAR PCIe apertures (e.g. Pascal / RTX 20/30 without ReBAR), prefer host
+    // memory so uniform snapshot arenas never saturate heap 2.
+    VkCtx *vc = vk_ctx();
+    uint64_t rebar_mib = 0;
+    for (uint32_t ti = 0; ti < vc->mem_props.memoryTypeCount; ti++) {
+        VkMemoryPropertyFlags pf = vc->mem_props.memoryTypes[ti].propertyFlags;
+        if ((pf & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) ==
+            (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+            uint64_t mib = vc->mem_props.memoryHeaps[vc->mem_props.memoryTypes[ti].heapIndex].size >> 20;
+            if (mib > rebar_mib) rebar_mib = mib;
+        }
+    }
+    VmaAllocationCreateInfo ai = {
+        .usage = rebar_mib >= 512 ? VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE : VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+        .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                 VMA_ALLOCATION_CREATE_MAPPED_BIT};
     VmaAllocationInfo info;
-    VkResult res = vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &a->buf, &a->alloc, &info);
+    VkResult res = vmaCreateBuffer(vc->vma, &bi, &ai, &a->buf, &a->alloc, &info);
     if (res != VK_SUCCESS) {
         rt_log("vk_usnap: arena of %llu bytes failed (%d): this submission binds live memory",
                (unsigned long long)a->size, (int)res);

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & Setup Help
+    url: https://github.com/STS78721/SUNHOUND/discussions
+    about: Building, running on Windows / Linux / Steam Deck, and troubleshooting SteelTemple Star Fox.
+  - name: Releases & Changelogs
+    url: https://github.com/STS78721/SUNHOUND/releases
+    about: Official Windows and Linux AppImage releases for SteelTemple Star Fox.

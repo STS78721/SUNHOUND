@@ -799,18 +799,20 @@ static void tab_graphics(float scale) {
         int n = game_profile_has(GAME_QUIRK_UE5_CVAR_RES) ? 8 : 6;   // the other engines' hooks end at 2160 lines
         opt_choice_list("NS2_RESOLUTION", UI_MENU_RESOLUTION, vals, names, n, UI_MENU_RESOLUTION_DESC);
     }
-    {
+    if (game_profile_has(GAME_QUIRK_UE5_CVAR_RES)) {
         static const char *const asp_vals[] = {"fit", "auto", "window", "16:9", "21:9", "32:9", "16:10", "stretch"};
         static const char *const asp_names[] = {"16:9 (Fit)", "Auto (Display)", "Window", "16:9", "21:9 Ultrawide",
                                                 "32:9 Super Ultrawide", "16:10", "Stretch"};
         opt_choice_list("NS2_ASPECT", UI_MENU_ASPECT, asp_vals, asp_names, 8, UI_MENU_ASPECT_DESC);
-    }
-    {
         static const char *const hud_vals[] = {"16:9", "edges"};
         static const char *const hud_names[] = {"16:9 area", "Screen edges"};
         opt_choice_list("NS2_HUD_POSITION", UI_MENU_HUD_POSITION, hud_vals, hud_names, 2, UI_MENU_HUD_POSITION_DESC);
+    } else {
+        static const char *const asp_vals[] = {"fit", "stretch"};
+        static const char *const asp_names[] = {"16:9 (Fit)", "Stretch"};
+        opt_choice_list("NS2_ASPECT", UI_MENU_ASPECT, asp_vals, asp_names, 2, UI_MENU_ASPECT_DESC);
     }
-    {
+    if (!game_profile_has(GAME_QUIRK_VGAME_CVAR_RES)) {
         static const char *const rs_vals[] = {"game", "33", "50", "58", "67", "75", "85", "100", "125", "150"};
         static const char *const rs_names[] = {"Game Default", "33% (Ultra Perf)", "50% (Performance)", "58% (Balanced)",
                                                "67% (Quality)", "75% (Ultra Quality)", "85%", "100% (Native)", "125% (SSAA)", "150% (SSAA)"};

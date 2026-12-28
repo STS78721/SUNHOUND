@@ -1,0 +1,24 @@
+[package]
+name = "st-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "st-recomp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+hex.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+st-lifter = { path = "../st-lifter" }
+st-romfs = { path = "../st-romfs" }
+st-shaders = { path = "../st-shaders" }
+st-sm86 = { path = "../st-sm86" }
+st-sm86-spirv = { path = "../st-sm86-spirv" }
+zstd.workspace = true

@@ -4,18 +4,18 @@
 
 # 🦊 SteelTemple Star Fox
 
-### Star Fox, running natively on Windows PC
+### Star Fox, running natively on Windows PC, Linux & Steam Deck
 
 *A 100% Pure-Rust static recompilation of the Nintendo Switch 2 game, not an emulator.*
 
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#-requirements)
-[![Toolchain](https://img.shields.io/badge/toolchain-Pure%20Rust%200.4.0-CE422B?style=for-the-badge&logo=rust&logoColor=white)](#-under-the-hood)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux%20%7C%20Steam%20Deck-0078D6?style=for-the-badge&logo=linux&logoColor=white)](#-requirements)
+[![Toolchain](https://img.shields.io/badge/toolchain-Pure%20Rust%200.4.1-CE422B?style=for-the-badge&logo=rust&logoColor=white)](#-under-the-hood)
 [![Vulkan](https://img.shields.io/badge/Vulkan-1.3%20%7C%201.4-AC162C?style=for-the-badge&logo=vulkan&logoColor=white)](#-under-the-hood)
 [![Game version](https://img.shields.io/badge/game-1.0.2-00E5A0?style=for-the-badge&labelColor=091322)](#-quick-start)
-[![Release](https://img.shields.io/badge/release-0.4.0-FFC845?style=for-the-badge&labelColor=091322)](https://github.com/STS78721/SUNHOUND/releases/tag/0.4.0)
+[![Release](https://img.shields.io/badge/release-0.4.1-FFC845?style=for-the-badge&labelColor=091322)](https://github.com/STS78721/SUNHOUND/releases/tag/0.4.1)
 [![License](https://img.shields.io/badge/license-GPL--3.0%2B-blue?style=for-the-badge)](#-credits--licence)
 
-**[Quick start](#-quick-start)** · **[What's new in 0.4.0](#-whats-new-in-040)** · **[Upgrading](#-upgrading-from-01x--030)** · **[Features](#-highlights)** · **[Status](#-status-040)** · **[How it works](#-under-the-hood)** · **[Changelog](CHANGELOG.md)** · **[Credits](#-credits--licence)**
+**[Quick start](#-quick-start)** · **[What's new in 0.4.1](#-whats-new-in-041)** · **[Upgrading](#-upgrading-from-01x--040)** · **[Features](#-highlights)** · **[Status](#-status-041)** · **[How it works](#-under-the-hood)** · **[Changelog](CHANGELOG.md)** · **[Credits](#-credits--licence)**
 
 </div>
 
@@ -27,13 +27,12 @@
 > [!NOTE]
 > **Clean Zero-Config Defaults:** SteelTemple Star Fox launches on a safe, hardware-agnostic baseline (`1920x1080` windowed, Original internal resolution, tear-free V-Sync `FIFO`, Star Fox HUD `F1` menu, `16x` anisotropic filtering, SMAA 1x Off, AMD FSR 1.0, Frame Generation Off, Frame Warp Off, `60 FPS` limit, Auto system language & GPU) with no personal `.ini` settings bundled. Adjust resolution up to native `4K (2160p)`, DLSS 4/4.5, FSR 4/3.1, XeSS 2, Frame Generation, low-latency modes, fullscreen/borderless, themes, and controls anytime in **StarFoxLauncher** or in-game (`F1`).
 
-## 🆕 What's new in `0.4.0`
+## 🆕 What's new in `0.4.1`
 
-- **Full Multi-Vendor Upscaling Stack:** Adds **NVIDIA DLSS 4 / 4.5** (with Transformer AI model presets & DLAA), **AMD FSR 4 (4.1.2 ML) & FSR 3.1 (3.1.6)**, **Intel XeSS 2**, **NVIDIA Image Scaling (NIS)**, **MAKO Spatial Scaler**, and **AMD FSR 1.0** — all runtime-detected per GPU with safe defaults.
-- **Full Multi-Vendor Frame Generation & Low Latency:** Adds **NVIDIA DLSS Frame Generation & Multi-Frame Generation (2×/3×/4×/6×)** with VRR-ceiling Reflex pacing, **AMD Native Vulkan FSR Frame Generation**, **Intel XeSS Frame Generation + XeLL**, **Universal GPU Compute Optical-Flow Frame Generation (2×/3×/4×)** for all Vulkan GPUs, **NVIDIA Reflex**, **AMD Anti-Lag 2**, and opt-in **Experimental Frame Warp**.
-- **Zero-Copy RomFS Storage (`TOTKRFS2` & `TOTKRFS3`):** Mount your `.nup` container or unpacked loose `romfs/` folder directly in-place with zero `romfs_packed` duplication (while remaining 100% compatible with existing `romfs_packed` installs).
-- **Mission 1 Stability & Bloom/Lighting Fixes:** Adds guarded GPU memory/snapshot teardown to eliminate Mission 1 unload/transition crashes, plus `NoContraction`/FMZ and `IABS` shader fixes for cleaner bloom and lighting across NVIDIA, AMD, and Intel GPUs.
-- **Display, Vulkan 1.4 & CPU Compatibility:** Tear-free `FIFO` V-Sync default, 3-mode **Windowed / Fullscreen / Borderless (DWM-Safe)** display support with automatic Windows 11 virtual-display protection, Vulkan 1.4 fast-path with ReBAR/non-ReBAR safety, **x86-64-v2 (SSE4.2)** universal CPU compatibility, and a Pure-Rust zero-PowerShell self-updater.
+- **Full Scene, Character & Arwing Lighting Restored:** Restored Star Fox's NVN 2 separate-texture / separate-sampler `c[0]`/`c[2]` handle routing (`sep_textures` / `sep_samplers`), depth-comparison shadow stand-ins (`shadow_dummy`), and shadow-pass one-shot waits — fixing the black/dark General Pepper briefing room, Arwing, and Yaru De Pon lighting regression from `0.4.0`.
+- **Ultrawide Window Presentation & Canonical Upscaler Scaling Fixed:** Fixed `2560×1080` / wide-window presentation shrinking the game into a quarter-screen `960×540` box (`nvnWindowSetCrop` now preserves Star Fox's `1920×1080` crop inside its `3840×2160` NVN window texture), wired `NS2_UPSCALER_PRESET` directly into Star Fox's `render.resolution_scale` for automatic DLSS / FSR 4 / FSR 3.1 / XeSS scaling, and removed non-applicable aspect/scale entries from the F1 menu and Launcher.
+- **Audio Crackle & Shader Lowering Fixes:** Eliminated periodic 64-frame (`1.33 ms`) ADPCM EOS silence gaps in looping music and cutscenes, updated both runtime and Pure-Rust offline SM86 shader compilers for predicated-`EXIT` + trailing self-`BRA` / NOP-padding shaders, and hardened Vulkan storage stand-ins + 214 MiB non-ReBAR BAR allocations (`vk_usnap`) + 50-variant GPL prewarm progress logging.
+- **Pure-Rust Linux / Steam Deck AppImage, RecompLauncher & Fast Updates:** Ships **`SteelTemple-StarFox-0.4.1-x86_64.AppImage`** (Steam Runtime 3 Sniper `glibc 2.31` + AMD FSR 4.1.2 / 3.1.6 bridge), **`recomplauncher.json`** with headless `--prepare` support, trailing-TOC / 4-byte-aligned `.nup` & `TOTKRFS2` direct-NUP AOC support, ~`1–2 s` incremental `Update & Relink`, silent startup update checks, Wayland `app_id` / `StartupWMClass=sunhound-launcher`, and **Backup Saves** / 2-click **Reset Save Profile** in Diagnostics.
 
 ## ✨ Highlights
 
@@ -57,7 +56,7 @@ Includes **NVIDIA DLSS-G / MFG (2×–6×)**, **AMD Native Vulkan FSR-FG**, **In
 Press **F1** or **Esc** (or **Back + Y** on a controller) for the native settings overlay in the **Star Fox HUD** theme, with instant switching to **Light (White)** and **Dark (Black)** themes, a live FPS / frametime pill (`F10`), and automatic saving to `starfox.ini`.
 
 ### 🖥️ Native Setup Wizard, StarFoxLauncher & Zero-Copy Storage
-Install cleanly with **`SteelTemple-StarFox-0.4.0-Full-Setup-Wizard.exe`** or the portable archive. The native Rust **StarFoxLauncher** verifies all 8 `1.0.2` ExeFS hashes, supports zero-copy `.nup` and loose `romfs/` mounting, builds `starfox.exe` locally with bundled LLVM & Ninja, and updates in 1 click without PowerShell.
+Install cleanly with **`SteelTemple-StarFox-0.4.1-Full-Setup-Wizard.exe`**, the Windows Portable archive, or **`SteelTemple-StarFox-0.4.1-x86_64.AppImage`** on Linux / Steam Deck. The native Rust **StarFoxLauncher** verifies all 8 `1.0.2` ExeFS hashes, supports zero-copy `.nup` (classic & trailing-TOC) and loose `romfs/` mounting, builds `starfox.exe` locally with bundled LLVM & Ninja, integrates with **RecompLauncher** (`recomplauncher.json`), and updates in 1 click without PowerShell.
 
 ### 🎮 Controllers, Locales, Mods & Save Folders
 Supports Xbox, DualSense, Nintendo Switch / Switch 2 Pro controllers, and keyboard/mouse out of the box, with all 12 official game languages (`Auto` + `en-US`, `ja`, `fr`, `de`, `it`, `es`, `nl`, `pt`, `ru`, `ko`, `zh-Hans`, `zh-Hant`) and quick access to saves, mods, and logs.
@@ -66,7 +65,7 @@ Supports Xbox, DualSense, Nintendo Switch / Switch 2 Pro controllers, and keyboa
 </tr>
 </table>
 
-## 📊 Status (`0.4.0`)
+## 📊 Status (`0.4.1`)
 
 | Area | State |
 |---|---|
@@ -81,10 +80,12 @@ Supports Xbox, DualSense, Nintendo Switch / Switch 2 Pro controllers, and keyboa
 
 ## 🚀 Quick start
 
-**1. Install SteelTemple Star Fox `0.4.0`**
+**1. Install SteelTemple Star Fox `0.4.1`**
 
-Download **`0.4.0`** from the **[Releases page](https://github.com/STS78721/SUNHOUND/releases/tag/0.4.0)**:
-- Run **`SteelTemple-StarFox-0.4.0-Full-Setup-Wizard.exe`** (no administrator rights required), or extract **`SteelTemple-StarFox-0.4.0-Portable-StandAlone.zip`**.
+Download **`0.4.1`** from the **[Releases page](https://github.com/STS78721/SUNHOUND/releases/tag/0.4.1)**:
+- **Windows Setup Wizard (Recommended):** Run **`SteelTemple-StarFox-0.4.1-Full-Setup-Wizard.exe`** (no administrator rights required).
+- **Windows Portable:** Extract **`SteelTemple-StarFox-0.4.1-Portable-StandAlone.zip`** anywhere and launch `StarFoxLauncher.exe`.
+- **Linux / Steam Deck:** Download **`SteelTemple-StarFox-0.4.1-x86_64.AppImage`**, mark executable (`chmod +x`), and launch directly in Desktop Mode or add to Steam.
 
 **2. Build `starfox.exe` from your Star Fox 1.0.2 dump**
 
@@ -93,16 +94,16 @@ StarFoxLauncher verifies all 8 `1.0.2` ExeFS SHA-256 hashes, indexes RomFS in-pl
 
 **3. Play:** click **PLAY STAR FOX** (or run `starfox.exe`).
 
-## 🔄 Upgrading from `0.1.x` – `0.3.0`
+## 🔄 Upgrading from `0.1.x` – `0.4.0`
 
-- **From `0.3.0`:** Click **Check Updates** inside **StarFoxLauncher** for a 1-click pure-Rust in-app update, or run **`SteelTemple-StarFox-0.4.0-Full-Setup-Wizard.exe`** / extract **`SteelTemple-StarFox-0.4.0-Update.zip`** over your install folder. Your saves (`profile/`), `starfox.ini`, dumps, and `mods/` are preserved automatically.
-- **From `0.1.x` / `0.2.0`:** Run **`SteelTemple-StarFox-0.4.0-Full-Setup-Wizard.exe`** over your existing folder. Legacy Python/`.NET` files are cleaned automatically and **StarFoxLauncher** offers **Update & Relink v0.4.0** in one click.
+- **From `0.3.0` / `0.4.0`:** Click **Check Updates** inside **StarFoxLauncher** for a 1-click pure-Rust in-app update (incremental relink takes ~`1–2 s`), or run **`SteelTemple-StarFox-0.4.1-Full-Setup-Wizard.exe`** / extract **`SteelTemple-StarFox-0.4.1-Update.zip`** over your install folder. Your saves (`profile/`), `starfox.ini`, dumps, and `mods/` are preserved automatically.
+- **From `0.1.x` / `0.2.0`:** Run **`SteelTemple-StarFox-0.4.1-Full-Setup-Wizard.exe`** over your existing folder. Legacy Python/`.NET` files are cleaned automatically and **StarFoxLauncher** offers **Update & Relink v0.4.1** in one click.
 
 ## 🖥️ Requirements
 
 | | Minimum | Recommended |
 |---|---|---|
-| OS | Windows 10 64-bit | Windows 11 |
+| OS | Windows 10 64-bit / Linux x86-64 (glibc 2.31+ / SteamOS) | Windows 11 64-bit / Steam Deck / Linux x86-64 |
 | CPU | x86-64 with SSE4.2 (`x86-64-v2`) | 8 cores or more |
 | GPU | Vulkan 1.3, 6 GB VRAM | NVIDIA RTX 30/40/50, AMD RX 6000/7000/9000, or Intel Arc (8+ GB VRAM) |
 | RAM | 16 GB | 32 GB |

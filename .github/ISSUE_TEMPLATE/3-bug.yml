@@ -1,0 +1,56 @@
+name: Other bug
+description: Setup/building, audio, controls, movies, saves, performance, or game logic.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not attach or link game files, keys, firmware, builds, or shader caches. Issues that do are closed.
+  - type: checkboxes
+    id: duplicates
+    attributes:
+      label: Existing issues
+      options:
+        - label: I [searched open and closed issues](https://github.com/STS78721/SUNHOUND/issues?q=is%3Aissue) for this bug.
+          required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Launcher / Setup / AppImage
+        - Building from source
+        - Audio
+        - Controls and input
+        - Cutscenes / movies
+        - Saves
+        - Performance and stutter
+        - Game logic
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Release version or commit
+      description: Release version (e.g. 0.1.1) or commit from `git rev-parse --short HEAD`.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: OS, GPU, and driver version
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened and how to reproduce it
+      description: For a build or setup problem, paste the command and the last lines of its output.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Attach logs/starfox.log (or logs/refresh.log) if available.

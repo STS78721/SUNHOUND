@@ -1,0 +1,21 @@
+[package]
+name = "st-shaders"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+hex = "0.4"
+lz4_flex = "0.11"
+oozextract = "0.5"
+rayon = "1.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+st-sm86 = { path = "../st-sm86" }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+zstd = "0.13"
+zstd-safe = "7"

@@ -129,7 +129,7 @@ static void skip_empty(AudioRenderer *r, ServerVoice *v) {
         r->empty_played++;
         if (b->end_of_stream) {
             v->played = 0;
-            break;
+            if (!v->valid[v->index]) break;
         }
     }
 }
@@ -348,7 +348,7 @@ static void advance_voice(AudioRenderer *r, ServerVoice *v, double out_seconds) 
         v->index = (v->index + 1) & 3;
         if (b->end_of_stream) {
             v->played = 0;
-            break;
+            if (!v->valid[v->index]) break;
         }
         skip_empty(r, v);
     }

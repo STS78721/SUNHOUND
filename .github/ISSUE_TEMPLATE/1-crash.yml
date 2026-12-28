@@ -1,0 +1,68 @@
+name: Crash
+description: The game closes, freezes, shows a FATAL message, or loses the GPU.
+labels: [bug, crash]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please verify you are on the latest release and using a clean Star Fox 1.0.2 dump.
+
+        Do not attach or link game files, keys, firmware, builds, shader caches, or copyrighted assets. Issues that do are closed.
+  - type: checkboxes
+    id: duplicates
+    attributes:
+      label: Existing issues
+      options:
+        - label: I [searched open and closed issues](https://github.com/STS78721/SUNHOUND/issues?q=is%3Aissue) for this crash.
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: Release version or commit
+      description: Release version (e.g. 0.1.1) or commit from `git rev-parse --short HEAD`. The game must be version 1.0.2.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: OS, GPU, and driver version
+      description: For example "Windows 11 24H2, RTX 4070, 572.x" or "SteamOS 3.7 (Steam Deck OLED), Mesa 25.x".
+    validations:
+      required: true
+  - type: dropdown
+    id: when
+    attributes:
+      label: When does it crash?
+      options:
+        - During Launcher setup / build
+        - At startup, before any picture
+        - Before or on the title screen
+        - During a cutscene / mission briefing
+        - Loading into a mission
+        - During gameplay
+    validations:
+      required: true
+  - type: dropdown
+    id: repeat
+    attributes:
+      label: Does it happen every time?
+      options:
+        - "Yes, at the same point every run"
+        - "Sometimes"
+        - "Only once so far"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did before the crash
+      description: Fresh profile or existing save? Keyboard or controller? Any settings changed in starfox.ini or F1 menu?
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Attach logs/starfox.log from your Star Fox data folder (copy it before starting the game again).
+    validations:
+      required: true

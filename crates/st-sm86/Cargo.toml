@@ -1,0 +1,17 @@
+[package]
+name = "st-sm86"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Pure-Rust Switch 2 NVN2 Ampere SM86 to Maxwell SM53 shader lowerer"
+
+[dependencies]
+anyhow = "1"
+rayon = "1.10"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+lz4_flex = "0.11"
+oozextract = "0.5"
+zip = { version = "2", default-features = false, features = ["deflate"] }

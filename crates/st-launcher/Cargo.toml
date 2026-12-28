@@ -1,0 +1,24 @@
+[package]
+name = "st-launcher"
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+description = "Universal data-driven native Rust GUI launcher for SteelTemple Switch 2 PC recompilations"
+
+[[bin]]
+name = "st-launcher"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+egui = "0.31"
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg"] }
+libloading = "0.8"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }

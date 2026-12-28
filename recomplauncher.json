@@ -1,0 +1,200 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "SteelTemple Star Fox",
+  "repo": "STS78721/SUNHOUND",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your legally dumped Star Fox (Switch 2, 1.0.2) .nup file, or a folder holding its exefs/ and romfs/.",
+      "formats": [
+        { "type": "file", "extensions": ["nup"] },
+        { "type": "folder" }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": [
+      "StarFoxLauncher.exe",
+      "StarFoxLauncher"
+    ],
+    "args": ["--prepare", "--game", "{input:game}"],
+    "label": "Building starfox.exe from your copy",
+    "done": ["{install}/starfox.exe"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": [
+      "starfox.exe",
+      "StarFoxLauncher"
+    ],
+    "args": []
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{install}/starfox.ini"
+        }
+      ]
+    }
+  ],
+  "saves": [
+    "{install}/profile/save"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{install}/profile/save"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}/logs"
+      }
+    ]
+  },
+  "settings": [
+    {
+      "id": "resolution",
+      "label": "Internal resolution",
+      "help": "Internal 3D rendering target. Temporal upscalers scale 3D automatically via Upscaler preset.",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Original (Game Default)", "set": { "graphics/resolution": "original" } },
+        { "label": "720p (1280×720)", "set": { "graphics/resolution": "720" } },
+        { "label": "900p (1600×900)", "set": { "graphics/resolution": "900" } },
+        { "label": "1080p (1920×1080)", "set": { "graphics/resolution": "1080" } },
+        { "label": "1440p (2560×1440)", "set": { "graphics/resolution": "1440" } },
+        { "label": "4K (3840×2160)", "set": { "graphics/resolution": "2160" } }
+      ],
+      "defaults": { "graphics/resolution": "original" }
+    },
+    {
+      "id": "aniso",
+      "label": "Anisotropic filtering",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Game Default", "set": { "graphics/aniso": "game" } },
+        { "label": "2×", "set": { "graphics/aniso": "2" } },
+        { "label": "4×", "set": { "graphics/aniso": "4" } },
+        { "label": "8×", "set": { "graphics/aniso": "8" } },
+        { "label": "16×", "set": { "graphics/aniso": "16" } }
+      ],
+      "defaults": { "graphics/aniso": "16" }
+    },
+    {
+      "id": "fullscreen",
+      "label": "Window mode",
+      "group": "Display",
+      "choices": [
+        { "label": "Windowed", "set": { "display/fullscreen": "0" } },
+        { "label": "Fullscreen", "set": { "display/fullscreen": "1" } },
+        { "label": "Borderless (DWM-Safe)", "set": { "display/fullscreen": "2" } }
+      ],
+      "defaults": { "display/fullscreen": "0" }
+    },
+    {
+      "id": "vk_present",
+      "label": "Present mode (V-Sync)",
+      "group": "Display",
+      "choices": [
+        { "label": "V-Sync (FIFO, tear-free)", "set": { "display/vk_present": "fifo" } },
+        { "label": "Mailbox", "set": { "display/vk_present": "mailbox" } },
+        { "label": "Immediate (V-Sync Off)", "set": { "display/vk_present": "immediate" } }
+      ],
+      "defaults": { "display/vk_present": "fifo" }
+    },
+    {
+      "id": "fps_limit",
+      "label": "Frame rate limit",
+      "group": "Display",
+      "choices": [
+        { "label": "30 FPS", "set": { "frame rate/fps_limit": "30" } },
+        { "label": "60 FPS", "set": { "frame rate/fps_limit": "60" } },
+        { "label": "120 FPS", "set": { "frame rate/fps_limit": "120" } },
+        { "label": "144 FPS", "set": { "frame rate/fps_limit": "144" } },
+        { "label": "Display refresh rate", "set": { "frame rate/fps_limit": "display" } }
+      ],
+      "defaults": { "frame rate/fps_limit": "60" }
+    },
+    {
+      "id": "upscaler",
+      "label": "Upscaler",
+      "group": "Graphics",
+      "choices": [
+        { "label": "AMD FSR 1.0", "set": { "display/upscaler": "fsr" } },
+        { "label": "AMD FSR 4 (4.1.2 ML)", "set": { "display/upscaler": "fsr4" } },
+        { "label": "AMD FSR 3.1", "set": { "display/upscaler": "fsr3" } },
+        { "label": "NVIDIA DLSS (Streamline)", "set": { "display/upscaler": "dlss" } },
+        { "label": "Intel XeSS 2", "set": { "display/upscaler": "xess" } },
+        { "label": "NVIDIA NIS", "set": { "display/upscaler": "nis" } },
+        { "label": "MAKO Scaler", "set": { "display/upscaler": "mako" } },
+        { "label": "Bilinear", "set": { "display/upscaler": "bilinear" } },
+        { "label": "Off", "set": { "display/upscaler": "off" } }
+      ],
+      "defaults": { "display/upscaler": "fsr" }
+    },
+    {
+      "id": "upscaler_preset",
+      "label": "Upscaler preset",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Native AA / DLAA (100%)", "set": { "display/upscaler_preset": "native" } },
+        { "label": "Ultra Quality (77%)", "set": { "display/upscaler_preset": "ultra_quality" } },
+        { "label": "Quality (67%)", "set": { "display/upscaler_preset": "quality" } },
+        { "label": "Balanced (58%)", "set": { "display/upscaler_preset": "balanced" } },
+        { "label": "Performance (50%)", "set": { "display/upscaler_preset": "performance" } },
+        { "label": "Ultra Performance (33%)", "set": { "display/upscaler_preset": "ultra_performance" } }
+      ],
+      "defaults": { "display/upscaler_preset": "quality" }
+    },
+    {
+      "id": "fg_mode",
+      "label": "Frame generation",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Off", "set": { "display/fg_mode": "off" } },
+        { "label": "NVIDIA DLSS FG (RTX 40/50)", "set": { "display/fg_mode": "dlss_fg" } },
+        { "label": "AMD FSR Frame Gen", "set": { "display/fg_mode": "fsr3_fg" } },
+        { "label": "Intel XeSS-FG", "set": { "display/fg_mode": "xefg" } },
+        { "label": "Optical Flow (Universal GPU)", "set": { "display/fg_mode": "optical_flow" } }
+      ],
+      "defaults": { "display/fg_mode": "off" }
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect ratio",
+      "group": "Display",
+      "choices": [
+        { "label": "16:9 (Fit)", "set": { "display/aspect": "fit" } },
+        { "label": "Stretch", "set": { "display/aspect": "stretch" } }
+      ],
+      "defaults": { "display/aspect": "fit" }
+    },
+    {
+      "id": "lang",
+      "label": "Game language",
+      "group": "Language",
+      "choices": [
+        { "label": "Auto (System)", "set": { "language/lang": "auto" } },
+        { "label": "English (US)", "set": { "language/lang": "en-US" } },
+        { "label": "Japanese", "set": { "language/lang": "ja" } },
+        { "label": "French", "set": { "language/lang": "fr" } },
+        { "label": "German", "set": { "language/lang": "de" } },
+        { "label": "Italian", "set": { "language/lang": "it" } },
+        { "label": "Spanish", "set": { "language/lang": "es" } },
+        { "label": "Dutch", "set": { "language/lang": "nl" } },
+        { "label": "Portuguese (Brazil)", "set": { "language/lang": "pt-BR" } },
+        { "label": "Russian", "set": { "language/lang": "ru" } },
+        { "label": "Korean", "set": { "language/lang": "ko" } },
+        { "label": "Chinese (Simplified)", "set": { "language/lang": "zh-Hans" } },
+        { "label": "Chinese (Traditional)", "set": { "language/lang": "zh-Hant" } }
+      ],
+      "defaults": { "language/lang": "auto" }
+    }
+  ]
+}

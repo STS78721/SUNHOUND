@@ -1211,21 +1211,38 @@ void __wrap_f_700b6ac800(Cpu *c) {
                 logged_mask |= 128u, rt_log("resolution: render.present_resolution_override %u -> %u (NS2_RESOLUTION=%d)",
                                             was, ov ? ov : was, lines);
         }
-    } else if (type == 3 && lines > 0) {
+    } else if (type == 3) {
         if (!strcmp(sub, "resolution_scale") || !strcmp(sub, "resolution_scale_console") ||
             !strcmp(sub, "resolution_scale_handheld") || !strcmp(sub, "dynres_min_scale_x") ||
             !strcmp(sub, "dynres_min_scale_y") || !strcmp(sub, "dynres_max_scale_x") ||
             !strcmp(sub, "dynres_max_scale_y") || !strcmp(sub, "dynres_min_scale_x_handheld") ||
             !strcmp(sub, "dynres_min_scale_y_handheld") || !strcmp(sub, "dynres_max_scale_x_handheld") ||
             !strcmp(sub, "dynres_max_scale_y_handheld")) {
-            uint32_t was_bits = LD32(out_va);
-            float was_f = 0.0f;
-            memcpy(&was_f, &was_bits, 4);
-            ST32(out_va, 0x3f800000u);   // 1.0f
-            if (!strcmp(sub, "resolution_scale_console") && !(logged_mask & 256u))
-                logged_mask |= 256u, rt_log("resolution: render.%s %.4f -> 1.0000 (NS2_RESOLUTION=%d)", sub, was_f, lines);
-            else if (!strcmp(sub, "resolution_scale") && !(logged_mask & 512u))
-                logged_mask |= 512u, rt_log("resolution: render.%s %.4f -> 1.0000 (NS2_RESOLUTION=%d)", sub, was_f, lines);
+            const char *up = cfg_value("NS2_UPSCALER");
+            int is_temporal = up && (!strcmp(up, "dlss") || !strcmp(up, "fsr4") || !strcmp(up, "fsr3") || !strcmp(up, "xess"));
+            if (lines > 0 || is_temporal) {
+                float target_scale = 1.0f;
+                if (is_temporal) {
+                    const char *pre = cfg_value("NS2_UPSCALER_PRESET");
+                    if (pre && !strcmp(pre, "ultra_performance")) target_scale = 0.33333334f;
+                    else if (pre && !strcmp(pre, "performance")) target_scale = 0.50f;
+                    else if (pre && !strcmp(pre, "balanced")) target_scale = 0.58f;
+                    else if (pre && !strcmp(pre, "quality")) target_scale = 0.6666667f;
+                    else if (pre && !strcmp(pre, "ultra_quality")) target_scale = 0.77f;
+                    else target_scale = 1.0f;
+                }
+                uint32_t was_bits = LD32(out_va), new_bits = 0;
+                float was_f = 0.0f;
+                memcpy(&was_f, &was_bits, 4);
+                memcpy(&new_bits, &target_scale, 4);
+                ST32(out_va, new_bits);
+                if (!strcmp(sub, "resolution_scale_console") && !(logged_mask & 256u))
+                    logged_mask |= 256u, rt_log("resolution: render.%s %.4f -> %.4f (NS2_RESOLUTION=%d, upscaler=%s)",
+                                                sub, was_f, target_scale, lines, up ? up : "fsr");
+                else if (!strcmp(sub, "resolution_scale") && !(logged_mask & 512u))
+                    logged_mask |= 512u, rt_log("resolution: render.%s %.4f -> %.4f (NS2_RESOLUTION=%d, upscaler=%s)",
+                                                sub, was_f, target_scale, lines, up ? up : "fsr");
+            }
         }
     }
 }

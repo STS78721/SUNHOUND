@@ -4777,8 +4777,18 @@ case 0x311: { // F2I.FTZ.U64.TRUNC, per nvdisasm: Maxwell's F2I gives 32 bits, s
             if (target < 0 || target % 16) return fail(index, "native branch destination alignment");
             relocations.push_back({static_cast<u32>(result.instructions.size()), target / 16});
             emit(0xe24000000000000fULL | branch_predicate);
-            if (computed_branch && target == s64{index} * 16 && branch_predicate == (u64{7} << 16))
-                return finish(index); // the closing self-branch
+            if (target == s64{index} * 16 && branch_predicate == (u64{7} << 16)) {
+                if (computed_branch) return finish(index); // the closing self-branch
+                bool only_nops = true;
+                for (u32 k = index + 1; k < code.size(); ++k) {
+                    const u32 kop = code[k].Bits(0, 12);
+                    if (kop != 0x918 && code[k].Bits(12, 4) != 15) {
+                        only_nops = false;
+                        break;
+                    }
+                }
+                if (only_nops) return finish(index);
+            }
             break;
         }
         case 0x94d: { // EXIT

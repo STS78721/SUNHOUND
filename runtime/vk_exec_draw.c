@@ -160,12 +160,13 @@ static struct {
 // The inputs of the last graphics bind_resources (bind_sig) and what its build counted for the traffic census, which a
 // skipped build counts again. RS_BYTES bounds the bound-slot bytes a pipeline reads (RsList): per binding at most one
 // c0 storage table, otherwise one bound range or handle per descriptor.
+#define RS_PTRS 64
 #define RS_BYTES (MAX_BINDINGS * sizeof(((VkExec *)0)->ssbo[0]) + MAX_DESC * sizeof(p_bind_buf))
 typedef struct { int cls, use; uint64_t bytes; } RsCount;
 static struct {
     int on;                              // TOTK_BIND_SKIP: 1 skip (default), 2 check, 0 off
     uint32_t hn;                         // words of h the last signature filled; 0: none
-    uint64_t h[64];                      // generations, descriptor tables, feedback images, support inputs, base instance
+    uint64_t h[32 + RS_PTRS];            // generations, descriptor tables, feedback images, support inputs, base instance, ubo handles
     const VkPipeInfo *info;              // the pipeline whose RsList ranges body holds, as of bind op generation gen
     uint64_t gen;
     uint8_t body[RS_BYTES];
@@ -183,7 +184,6 @@ static struct {
 // handles. sup and c0: the support inputs and the base instance count too. p: storage buffers whose address the shader
 // loads from a user uniform block; the address read from the block counts too. ok 0: never skipped (too many
 // descriptors or such buffers).
-#define RS_PTRS 32
 typedef struct { uint32_t off, len; } RsRange;
 typedef struct { int st; const GfxShaderRes *res; int tex; } RsPtr;   // tex: a texture handle (ubo_handle)
 typedef struct { uint32_t n, bytes; uint8_t sup, c0, ok, np; RsPtr p[RS_PTRS]; RsRange r[]; } RsList;
@@ -436,7 +436,7 @@ static const struct { VkImageType t; VkImageViewType vt; uint32_t layers; VkSamp
 
 // A 1x1 stand-in image of view type dinfo[i] in `fmt`, moved to GENERAL by the upload batch (which reaches the queue before
 // the submission that uses it). *sview is the view a storage descriptor takes (a cube becomes a 2D array).
-static void make_dummy(int i, VkFormat fmt, VkImage *image, VmaAllocation *alloc, VkImageView *view, VkImageView *sview) {
+static int try_make_dummy(int i, VkFormat fmt, VkImage *image, VmaAllocation *alloc, VkImageView *view, VkImageView *sview) {
     VkCtx *c = vk_ctx();
     int ms = dinfo[i].s != VK_SAMPLE_COUNT_1_BIT;
     VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = dinfo[i].f, .imageType = dinfo[i].t,
@@ -445,15 +445,30 @@ static void make_dummy(int i, VkFormat fmt, VkImage *image, VmaAllocation *alloc
                             .usage = VK_IMAGE_USAGE_SAMPLED_BIT | (ms ? 0 : VK_IMAGE_USAGE_STORAGE_BIT),
                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     VmaAllocationCreateInfo ia = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    if (vmaCreateImage(c->vma, &ii, &ia, image, alloc, NULL) != VK_SUCCESS) rt_fatal("vk: stand-in image %d failed", i);
+    *image = VK_NULL_HANDLE;
+    *alloc = NULL;
+    *view = *sview = VK_NULL_HANDLE;
+    if (vmaCreateImage(c->vma, &ii, &ia, image, alloc, NULL) != VK_SUCCESS) return 0;
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = *image,
                                 .viewType = dinfo[i].vt, .format = fmt,
                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, dinfo[i].layers}};
-    if (vkCreateImageView(c->device, &vi, NULL, view) != VK_SUCCESS) rt_fatal("vk: stand-in view failed");
+    if (vkCreateImageView(c->device, &vi, NULL, view) != VK_SUCCESS) {
+        vmaDestroyImage(c->vma, *image, *alloc);
+        *image = VK_NULL_HANDLE;
+        *alloc = NULL;
+        return 0;
+    }
     *sview = *view;
     if (!ms && (dinfo[i].vt == VK_IMAGE_VIEW_TYPE_CUBE || dinfo[i].vt == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)) {
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-        if (vkCreateImageView(c->device, &vi, NULL, sview) != VK_SUCCESS) rt_fatal("vk: stand-in view failed");
+        if (vkCreateImageView(c->device, &vi, NULL, sview) != VK_SUCCESS) {
+            vkDestroyImageView(c->device, *view, NULL);
+            vmaDestroyImage(c->vma, *image, *alloc);
+            *image = VK_NULL_HANDLE;
+            *alloc = NULL;
+            *view = *sview = VK_NULL_HANDLE;
+            return 0;
+        }
     }
     VkImageMemoryBarrier2 bar = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                  .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -465,6 +480,11 @@ static void make_dummy(int i, VkFormat fmt, VkImage *image, VmaAllocation *alloc
     VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &bar};
     vkCmdPipelineBarrier2(cb, &di);
     vk_upload_end();
+    return 1;
+}
+
+static void make_dummy(int i, VkFormat fmt, VkImage *image, VmaAllocation *alloc, VkImageView *view, VkImageView *sview) {
+    if (!try_make_dummy(i, fmt, image, alloc, view, sview)) rt_fatal("vk: stand-in image %d failed", i);
 }
 
 // Storage image stand-ins in the format a shader declares (GfxShaderRes.format: Ryujinx TextureFormat order); Vulkan wants
@@ -480,14 +500,79 @@ static const VkFormat tex_format[40] = {
     VK_FORMAT_R16G16B16A16_SINT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32B32A32_SINT,
     VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2B10G10R10_UINT_PACK32, VK_FORMAT_B10G11R11_UFLOAT_PACK32};
 static struct { int used, di; VkFormat fmt; VkImage image; VmaAllocation alloc; VkImageView view, sview; } SD[48];
+static struct { int used, di; VkImage image; VmaAllocation alloc; VkImageView view; } SHD[16];
+
+static VkImageView shadow_dummy(int di) {
+    if (dinfo[di].t == VK_IMAGE_TYPE_3D) return Z.img[di].view;
+    for (int i = 0; i < 16; i++) {
+        if (!SHD[i].used) {
+            VkCtx *c = vk_ctx();
+            VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = dinfo[di].f,
+                                    .imageType = dinfo[di].t, .format = VK_FORMAT_D32_SFLOAT, .extent = {1, 1, 1},
+                                    .mipLevels = 1, .arrayLayers = dinfo[di].layers, .samples = dinfo[di].s,
+                                    .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                    .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+            VmaAllocationCreateInfo ia = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+            VkImage img = VK_NULL_HANDLE;
+            VmaAllocation alloc = NULL;
+            if (vmaCreateImage(c->vma, &ii, &ia, &img, &alloc, NULL) != VK_SUCCESS) return Z.img[di].view;
+            VkImageSubresourceRange rng = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, dinfo[di].layers};
+            VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = img,
+                                        .viewType = dinfo[di].vt, .format = VK_FORMAT_D32_SFLOAT,
+                                        .subresourceRange = rng};
+            VkImageView v = VK_NULL_HANDLE;
+            if (vkCreateImageView(c->device, &vi, NULL, &v) != VK_SUCCESS) {
+                vmaDestroyImage(c->vma, img, alloc);
+                return Z.img[di].view;
+            }
+            VkImageMemoryBarrier2 b0 = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                        .dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT,
+                                        .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                        .image = img, .subresourceRange = rng};
+            VkImageMemoryBarrier2 b1 = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                        .srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT,
+                                        .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                        .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                        .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT,
+                                        .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                        .image = img, .subresourceRange = rng};
+            VkCommandBuffer cb = vk_upload_begin();
+            VkDependencyInfo d0 = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b0};
+            vkCmdPipelineBarrier2(cb, &d0);
+            VkClearDepthStencilValue dv = {1.0f, 0};
+            vkCmdClearDepthStencilImage(cb, img, VK_IMAGE_LAYOUT_GENERAL, &dv, 1, &rng);
+            VkDependencyInfo d1 = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b1};
+            vkCmdPipelineBarrier2(cb, &d1);
+            vk_upload_end();
+            SHD[i].used = 1, SHD[i].di = di, SHD[i].image = img, SHD[i].alloc = alloc, SHD[i].view = v;
+            return v;
+        }
+        if (SHD[i].di == di) return SHD[i].view;
+    }
+    return Z.img[di].view;
+}
 
 static VkImageView storage_dummy(int di, int code) {
     VkFormat fmt = code > 0 && code < 40 ? tex_format[code] : VK_FORMAT_R8G8B8A8_UNORM;
     if (fmt == VK_FORMAT_R8G8B8A8_UNORM || dinfo[di].s != VK_SAMPLE_COUNT_1_BIT) return Z.img[di].sview;
     for (int i = 0; i < 48; i++) {
         if (!SD[i].used) {
+            VkFormatProperties fp;
+            vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, fmt, &fp);
+            if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) ||
+                !try_make_dummy(di, fmt, &SD[i].image, &SD[i].alloc, &SD[i].view, &SD[i].sview)) {
+                static int logged;
+                if (logged++ < 8)
+                    rt_log("vk: storage stand-in di=%d fmt=%d unsupported or failed; falling back to RGBA8 stand-in", di, (int)fmt);
+                return Z.img[di].sview;
+            }
             SD[i].used = 1, SD[i].di = di, SD[i].fmt = fmt;
-            make_dummy(di, fmt, &SD[i].image, &SD[i].alloc, &SD[i].view, &SD[i].sview);
             return SD[i].sview;
         }
         if (SD[i].di == di && SD[i].fmt == fmt) return SD[i].sview;
@@ -620,6 +705,11 @@ void vk_exec_draw_shutdown(void) {
         vmaDestroyImage(c->vma, SD[i].image, SD[i].alloc);
     }
     memset(SD, 0, sizeof SD);
+    for (int i = 0; i < 16 && SHD[i].used; i++) {
+        vkDestroyImageView(c->device, SHD[i].view, NULL);
+        vmaDestroyImage(c->vma, SHD[i].image, SHD[i].alloc);
+    }
+    memset(SHD, 0, sizeof SHD);
     for (int i = 0; i < 32 && BD[i].used; i++) vkDestroyBufferView(c->device, BD[i].view, NULL);
     memset(BD, 0, sizeof BD);
     plat_mutex_lock(&bview_lock);
@@ -1263,6 +1353,8 @@ static const GfxShader *shader_with_int_img(VkExec *ex, int st, const GfxShader 
     uint32_t miss_img = 0, miss_tex = 0;
     uint64_t img_tok[32] = {0}, tex_tok[32] = {0};
     uint64_t img_bind[32][GFX_IMG_MASK_WORDS] = {{0}}, tex_bind[32][GFX_IMG_MASK_WORDS] = {{0}};
+    const Nvn2C0Layout *prev_c0_lay = c0_lay;
+    if (st == NVN_STAGE_CS) c0_lay = gfx_shader_c0_layout(base);
     int hi_n = 0;
     struct { uint64_t h; uint16_t binding; uint8_t storage; } hi[256];
     for (int p = 0; p < 2; p++) {
@@ -1299,6 +1391,7 @@ static const GfxShader *shader_with_int_img(VkExec *ex, int st, const GfxShader 
             }
         }
     }
+    c0_lay = prev_c0_lay;
     if (miss_img || miss_tex || hi_n) {
         vk_texture_lock();
         for (uint32_t m = miss_img; m; m &= m - 1) {
@@ -1803,10 +1896,51 @@ static uint64_t ubo_ptr(const VkExec *ex, int st, const GfxShaderRes *r) {
 // nvnDeviceGetSeparateSamplerHandle returns; 2: a sampler id, shifted to bits 20..31). Type 0 is a combined handle.
 int vk_exec_ubo_handle_res(const GfxShaderRes *r) {
     int s0 = r->raw_cbuf & 0xffff;
-    return r->slot < 0 && r->raw_cbuf >= 0 && s0 >= 3 && s0 - 3 < 18;
+    return r->slot < 0 && r->raw_cbuf >= 0 && (s0 == 0 || s0 == 2 || (s0 >= 3 && s0 - 3 < 18));
 }
 
 static uint32_t ubo_word(const VkExec *ex, int st, int cslot, uint64_t off) {
+    if (cslot == 2) {
+        if (off >= 0x020 && off < 0x120 && ((off - 0x020) & 7) == 0) {
+            uint64_t slot = (off - 0x020) >> 3;
+            return slot < 128 ? (uint32_t)ex->tex[st][slot] : 0;
+        }
+        if (off >= 0x120 && off < 0x168 && ((off - 0x120) & 7) == 0) {
+            uint64_t slot = (off - 0x120) >> 3;
+            return slot < 32 ? (uint32_t)ex->img[st][slot] : 0;
+        }
+        if (off >= 0x168 && off < 0x568 && ((off - 0x168) & 7) == 0) {
+            uint64_t slot = (off - 0x168) >> 3;
+            return slot < 128 ? (uint32_t)ex->tex[st][slot] : 0;
+        }
+        if (off >= 0x568 && off < 0x968 && ((off - 0x568) & 7) == 0) {
+            uint64_t slot = (off - 0x568) >> 3;
+            return slot < 128 ? (uint32_t)ex->samp[st][slot] : 0;
+        }
+        return 0;
+    }
+    if (cslot == 0) {
+        if (st != NVN_STAGE_CS || !c0_lay) return 0;
+        size_t t0 = nvn2_c0_part(c0_lay, 3), st0 = nvn2_c0_part(c0_lay, 6),
+               ss0 = nvn2_c0_part(c0_lay, 7), i0 = nvn2_c0_part(c0_lay, 4), i1 = nvn2_c0_part(c0_lay, 5);
+        if (off >= t0 && off < st0 && ((off - t0) & 7) == 0) {
+            uint64_t slot = (off - t0) >> 3;
+            return slot < 128 ? (uint32_t)ex->tex[st][slot] : 0;
+        }
+        if (off >= st0 && off < ss0 && ((off - st0) & 7) == 0) {
+            uint64_t slot = (off - st0) >> 3;
+            return slot < 128 ? (uint32_t)ex->tex[st][slot] : 0;
+        }
+        if (off >= ss0 && off < i0 && ((off - ss0) & 7) == 0) {
+            uint64_t slot = (off - ss0) >> 3;
+            return slot < 128 ? (uint32_t)ex->samp[st][slot] : 0;
+        }
+        if (off >= i0 && off < i1 && ((off - i0) & 7) == 0) {
+            uint64_t slot = (off - i0) >> 3;
+            return slot < 32 ? (uint32_t)ex->img[st][slot] : 0;
+        }
+        return 0;
+    }
     if (cslot < 3 || cslot - 3 >= 18) return 0;
     const p_bind_buf *u = &ex->ubo[st][cslot - 3];
     uint32_t v = 0;
@@ -2182,6 +2316,13 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
         view_t v;
         int hv;
         const VkTexImage *img = vk_texture_by_id_locked(&ex->tex_pool, (int)(h & 0xfffff), &v, &hv);
+        if (img && !storage && (r->type & 0x400) && !(img->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
+            VkFormat vfmt = sampled_view_format(img, &v, hv, 0, NULL, NULL);
+            VkFormatProperties3 p3 = {.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3};
+            VkFormatProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &p3};
+            vkGetPhysicalDeviceFormatProperties2(vk_ctx()->phys, vfmt, &p2);
+            if (!(p3.optimalTilingFeatures & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT)) img = NULL;
+        }
         if (img) view = get_view(ex, img, &v, hv, r->type, storage), *image = img->image;
         int sh_mode = -1, sh_func = -1;
         if (img && storage) vk_texture_storage_bound_locked(img, (r->flags & 4) != 0);
@@ -2219,7 +2360,7 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
     }
     if (!view) {
         int di = dummy_index(res_view_type(r->type), ms);
-        view = storage ? storage_dummy(di, r->format) : Z.img[di].view;
+        view = storage ? storage_dummy(di, r->format) : (r->type & 0x400) ? shadow_dummy(di) : Z.img[di].view;
         layout = VK_IMAGE_LAYOUT_GENERAL;
         *image = VK_NULL_HANDLE;
     }
@@ -2585,7 +2726,8 @@ static const RsList *rs_list(const VkExec *ex, const VkPipeInfo *info) {
                     if (np == RS_PTRS) { ok = 0; break; }
                     int s0 = r->raw_cbuf & 0xffff;
                     int s1 = (int)((uint32_t)r->raw_cbuf >> 16) - 1;
-                    rs_add(tmp, &n, ex, &ex->ubo[st][s0 - 3], sizeof(p_bind_buf));
+                    if (s0 >= 3 && s0 - 3 < 18)
+                        rs_add(tmp, &n, ex, &ex->ubo[st][s0 - 3], sizeof(p_bind_buf));
                     if (s1 >= 3 && s1 - 3 < 18 && s1 != s0)
                         rs_add(tmp, &n, ex, &ex->ubo[st][s1 - 3], sizeof(p_bind_buf));
                     ptr[np++] = (RsPtr){st, r, 1};
@@ -3498,7 +3640,9 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     int scene_3d_mesh = skip >= 1 && count > 6 && ex->pass_w >= 640 && ex->pass_h >= 360 && ex->pass_w > ex->pass_h &&
                         ex->depth.image && (ex->depth.aspect & VK_IMAGE_ASPECT_STENCIL_BIT);
     if (vs_wait || fs_wait || gs_wait || tcs_wait || tes_wait) {
-        if (scene_3d_mesh || !(oneshot = !vk_exec_targets_recent(ex, skip >= 1)))
+        int shadow_pass = ex->depth.image && ex->pass_ncolor <= 1 &&
+                          ex->depth.width == ex->depth.height && ex->depth.width >= 512;
+        if ((scene_3d_mesh && !shadow_pass) || !(oneshot = shadow_pass || !vk_exec_targets_recent(ex, skip >= 1)))
             return perf_count(PERF_CNT_SHADER_SKIP), 0;   // skipped until ready
         uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
         if (f != oneshot_frame) oneshot_frame = f, oneshot_left_ns = 150000000;

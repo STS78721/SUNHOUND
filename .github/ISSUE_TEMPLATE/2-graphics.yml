@@ -1,0 +1,42 @@
+name: Graphics glitch
+description: Missing or broken objects, wrong textures or colors, flicker, black or frozen picture.
+labels: [bug, graphics]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not attach or link game files, keys, firmware, builds, or shader caches. Describe what you see clearly.
+  - type: checkboxes
+    id: duplicates
+    attributes:
+      label: Existing issues
+      options:
+        - label: I [searched open and closed issues](https://github.com/STS78721/SUNHOUND/issues?q=is%3Aissue) for this glitch.
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: Release version or commit
+      description: Release version (e.g. 0.1.1) or commit from `git rev-parse --short HEAD`.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: OS, GPU, and driver version
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What looks wrong, where and when
+      description: Which mission or scene, what should be there, what appears instead, and active resolution/upscaler/frame-gen settings.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Attach logs/starfox.log from your Star Fox data folder. Lines with "validation", "shader", or "nvn" are especially helpful.
+    validations:
+      required: true
