@@ -65,6 +65,7 @@ static void post(int ev) {
 double gfx_window_sdl_density(void) { return __atomic_load_n(&g_density_milli, __ATOMIC_RELAXED) / 1000.0; }
 
 SDL_Window *gfx_window_sdl(void) { return g_win; }
+void *wsys_native_hwnd(void) { return NULL; }
 
 // ---- settings: size and fullscreen
 static char g_applied_size[32];
