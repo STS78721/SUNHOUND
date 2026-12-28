@@ -4736,7 +4736,10 @@ case 0x311: { // F2I.FTZ.U64.TRUNC, per nvdisasm: Maxwell's F2I gives 32 bits, s
             const s64 value = is_signed ? s64{static_cast<s32>(insn.words[1])} : s64{insn.words[1]};
             if (value > (1 << 24) || value < -(1 << 24))
                 return fail(index, "native integer immediate conversion range");
-            mov_imm(static_cast<u32>(dest), std::bit_cast<u32>(static_cast<float>(value)));
+            const float fval = static_cast<float>(value);
+            u32 fbits = 0;
+            std::memcpy(&fbits, &fval, sizeof(fbits));
+            mov_imm(static_cast<u32>(dest), fbits);
             break;
         }
         case 0x947: { // BRA
